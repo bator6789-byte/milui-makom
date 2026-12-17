@@ -579,7 +579,7 @@ function renderToday() {
   $('#view').innerHTML = h;
   bindDate();
   $('#add-abs').onclick = openAbsentSheet;
-  var ao = $('#add-out'); if (ao) ao.onclick = openOutsideSheet;
+  var ao = $('#add-out'); if (ao) ao.onclick = function () { openOutsideSheet(); };
   $$('[data-rm]').forEach(function (b) { b.onclick = function () { toggleAbsent(b.getAttribute('data-rm')); render(); }; });
   $$('[data-eo]').forEach(function (b) { b.onclick = function () { openOutsideSheet(b.getAttribute('data-eo')); }; });
   $$('[data-rmo]').forEach(function (b) { b.onclick = function () { removeOutside(b.getAttribute('data-rmo')); render(); }; });
@@ -687,6 +687,7 @@ function openAbsentSheet() {
 }
 
 function openOutsideSheet(editName) {
+  if (typeof editName !== 'string') editName = '';
   var L = letterOf(S.date), mx = MAX_H[L] || 6;
   var prev = S.store.outsiders.filter(function (n) { return S.draft.outside.indexOf(n) < 0; });
   var oh = editName ? S.draft.outHours[editName] : null;
