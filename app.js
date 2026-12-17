@@ -26,6 +26,8 @@ var P = {
   search: '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>',
   spark: '<path d="M12 3.5l1.9 4.6 4.6 1.9-4.6 1.9L12 16.5l-1.9-4.6L5.5 10l4.6-1.9z"/><path d="M18.5 16v4M16.5 18h4"/>',
   swap: '<path d="M7 7h11l-3-3M17 17H6l3 3"/>', edit: '<path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/>',
+  home: '<path d="M4 11l8-6.5 8 6.5"/><path d="M6 9.5V19a1 1 0 0 0 1 1h3.5v-5h3v5H17a1 1 0 0 0 1-1V9.5"/>',
+  sync: '<path d="M19.5 12a7.5 7.5 0 0 1-12.8 5.3"/><path d="M4.5 12a7.5 7.5 0 0 1 12.8-5.3"/><path d="M17.5 3.5v3.3h-3.3M6.5 20.5v-3.3h3.3"/>',
   user: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>', save: '<path d="M5 12.5l4.5 4.5L19 7.5"/>'
 };
 function ic(n) { return '<svg class="i" viewBox="0 0 24 24" aria-hidden="true">' + P[n] + '</svg>'; }
@@ -76,7 +78,7 @@ function srcInfo(cell) {
 var S = {
   code: '', base: null, store: null,
   T: [], byId: {}, sched: {}, aides: [], knows: {}, classes: [], rawRows: [], rawHeaders: [],
-  date: todayStr(), month: todayStr().slice(0, 7), tab: 'today',
+  date: todayStr(), month: todayStr().slice(0, 7), tab: 'home', syncing: false,
   draft: { absent: [], outside: [], assign: {} }, dirty: false,
   schedMode: 'teacher', schedPick: ''
 };
@@ -95,25 +97,40 @@ function decrypt(code) {
 /* ---------- אחסון במכשיר ---------- */
 function loadStore() {
   try { S.store = JSON.parse(localStorage.getItem(DATA_STORE)) || null; } catch (e) { S.store = null; }
+  normalizeStore();
+}
+function normalizeStore() {
   if (!S.store || typeof S.store !== 'object') S.store = {};
   if (!S.store.days) S.store.days = {};
   if (!S.store.outsiders) S.store.outsiders = [];
+  if (!S.store.edits) S.store.edits = { cells: {}, headers: {} };
+  if (!S.store.edits.cells) S.store.edits.cells = {};
+  if (!S.store.edits.headers) S.store.edits.headers = {};
+  delete S.store.schedule;
 }
+function liveDays() { return Object.keys(S.store.days).filter(function (d) { return !S.store.days[d].deleted; }); }
+
 function persist() { localStorage.setItem(DATA_STORE, JSON.stringify(S.store)); }
 
 function allSubs() {
   var out = [];
-  Object.keys(S.store.days).forEach(function (d) {
+  liveDays().forEach(function (d) {
     (S.store.days[d].subs || []).forEach(function (r) { var x = clone(r); x.date = d; out.push(x); });
   });
   return out;
 }
+
 function chargedTo(a) { return a.kind === 'swap' ? a.via : a.kind === 'teacher' ? a.sub : null; }
 
 /* ---------- נתונים ---------- */
 function ingest() {
-  var src = S.store.schedule || S.base;
-  S.rawHeaders = src.headers.slice(); S.rawRows = clone(src.rows);
+  S.rawHeaders = S.base.headers.slice(); S.rawRows = clone(S.base.rows);
+  var ed = S.store.edits;
+  Object.keys(ed.headers).forEach(function (ci) { var e = ed.headers[ci]; if (e && e.v != null && S.rawHeaders[+ci] != null) S.rawHeaders[+ci] = e.v; });
+  Object.keys(ed.cells).forEach(function (k) {
+    var e = ed.cells[k], a = k.split('|'), r = S.rawRows[+a[0]];
+    if (e && e.v != null && r) r[+a[1] + 2] = e.v;
+  });
   var ext = (S.base.externals || ['חוג', 'רובוטי']).map(norm);
   S.T = []; S.byId = {};
   var nameCount = {};
@@ -167,6 +184,7 @@ function ingest() {
 
 function loadDraft() {
   var day = S.store.days[S.date] || {};
+  if (day.deleted) day = {};
   var assign = {};
   (day.subs || []).forEach(function (r) {
     if (r.sub) assign[r.hour + '|' + r.absent] = { sub: r.sub, kind: r.kind, source: r.source, via: r.via, viaCls: r.viaCls };
@@ -318,15 +336,17 @@ function buildMessage() {
 function saveDay() {
   var slots = slotsFor();
   var day = {
-    absent: S.draft.absent.slice(), outside: S.draft.outside.slice(),
+    absent: S.draft.absent.slice(), outside: S.draft.outside.slice(), updatedAt: Date.now(),
     subs: slots.map(function (s) {
       var a = S.draft.assign[s.key] || {};
       return { hour: s.h, cls: s.cls, absent: s.absent, sub: a.sub || '', kind: a.kind || '', source: a.source || '', via: a.via || '', viaCls: a.viaCls || '' };
     })
   };
-  if (!day.absent.length && !day.outside.length) delete S.store.days[S.date];
-  else S.store.days[S.date] = day;
+  if (!day.absent.length && !day.outside.length) {
+    if (S.store.days[S.date]) S.store.days[S.date] = { deleted: true, updatedAt: Date.now() };
+  } else S.store.days[S.date] = day;
   persist(); S.dirty = false; render(); toast('נשמר ביומן');
+  syncNow(true);
 }
 
 /* ---------- ממשק כללי ---------- */
@@ -337,26 +357,157 @@ function toast(t) {
 }
 function updateSync() {
   var el = $('#sync');
+  if (S.syncing) { el.className = 'sync'; el.innerHTML = '<span class="dot spin"></span>מסנכרן…'; return; }
   el.className = 'sync' + (S.dirty ? ' dirty' : '');
   el.innerHTML = '<span class="dot"></span>' + (S.dirty ? 'לא נשמר' : 'נשמר');
 }
 
 function renderShell() {
   $('#school-name').textContent = CFG.SCHOOL || '';
-  var tabs = [['today', 'היום', 'cal'], ['log', 'יומן', 'list'], ['sched', 'מערכת', 'grid']];
+  var tabs = [['home', 'בית', 'home'], ['today', 'מילוי מקום', 'cal'], ['log', 'יומן', 'list'], ['sched', 'מערכת', 'grid']];
   $('#tabs').innerHTML = '<div class="tabs-inner">' + tabs.map(function (t) {
-    return '<button class="tab' + (S.tab === t[0] ? ' on' : '') + '" data-tab="' + t[0] + '">' + ic(t[2]) + '<span>' + t[1] + '</span></button>';
+    return '<button class="tab' + (S.tab === t[0] ? ' on' : '') + '" data-tab="' + t[0] + '"><span class="tab-ic">' + ic(t[2]) + '</span><span>' + t[1] + '</span></button>';
   }).join('') + '</div>';
-  $$('#tabs .tab').forEach(function (b) {
-    b.onclick = function () { S.tab = b.getAttribute('data-tab'); renderShell(); render(); window.scrollTo(0, 0); };
-  });
+  $$('#tabs .tab').forEach(function (b) { b.onclick = function () { goTab(b.getAttribute('data-tab')); }; });
+  $('.brand').onclick = function () { goTab('home'); };
+  var sb = $('#sync-btn');
+  if (sb) { sb.innerHTML = ic('sync'); sb.style.display = CFG.SYNC_URL ? '' : 'none'; sb.onclick = function () { syncNow(false); }; }
 }
+function goTab(t) { S.tab = t; renderShell(); render(); window.scrollTo(0, 0); }
 
 function render() {
   updateSync();
-  if (S.tab === 'today') renderToday();
+  document.body.classList.toggle('on-home', S.tab === 'home');
+  if (S.tab === 'home') renderHome();
+  else if (S.tab === 'today') renderToday();
   else if (S.tab === 'log') renderLog();
   else renderSched();
+}
+
+/* ---------- מסך הבית ---------- */
+var FLOWER = '<svg class="flower" viewBox="0 0 120 160" aria-hidden="true">' +
+  '<path d="M60 70 C58 100 62 125 60 158" stroke="#5E8C77" stroke-width="3.2" fill="none" stroke-linecap="round"/>' +
+  '<path d="M60 118 C44 110 34 112 28 100 C42 98 54 104 60 114" fill="#8DB5A1"/>' +
+  '<path d="M61 132 C76 124 88 126 94 114 C80 112 68 118 61 128" fill="#A9C9B8"/>' +
+  '<g transform="translate(60 52)">' +
+  [0, 60, 120, 180, 240, 300].map(function (a) { return '<ellipse rx="13" ry="25" cy="-22" fill="#EFA9A0" transform="rotate(' + a + ')"/>'; }).join('') +
+  [30, 90, 150, 210, 270, 330].map(function (a) { return '<ellipse rx="9" ry="17" cy="-16" fill="#F6CFC8" transform="rotate(' + a + ')"/>'; }).join('') +
+  '<circle r="11" fill="#E9B95C"/><circle r="5" cx="-2" cy="-2" fill="#F3D38E"/></g></svg>';
+
+function greeting() {
+  var h = new Date().getHours();
+  return h < 12 ? 'בוקר טוב' : h < 17 ? 'צהריים טובים' : 'ערב טוב';
+}
+function lastSyncText() {
+  var t = S.store.lastSync; if (!t) return 'עוד לא סונכרן';
+  var m = Math.round((Date.now() - t) / 60000);
+  if (m < 1) return 'סונכרן עכשיו';
+  if (m < 60) return 'סונכרן לפני ' + m + ' דק׳';
+  var d = new Date(t); return 'סונכרן ב-' + d.getDate() + '.' + (d.getMonth() + 1) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+
+function renderHome() {
+  $('#actionbar').innerHTML = '';
+  var t = todayStr(), L = letterOf(t), day = S.store.days[t];
+  var absN = day && !day.deleted ? (day.absent || []).length : 0;
+  var subs = day && !day.deleted ? day.subs || [] : [];
+  var open = subs.filter(function (r) { return !r.sub; }).length;
+  var sum = !L ? 'היום אין לימודים' : !absN ? 'עוד לא נרשמו היעדרויות להיום' :
+    absN + (absN === 1 ? ' מורה חסרה' : ' מורות חסרות') + ' · ' + subs.length + ' שעות' + (open ? ' · ' + open + ' עוד פתוחות' : ' · הכל שובץ');
+  var name = CFG.TEACHER || '';
+  var h = '<section class="hero">' +
+    '<div class="sky"><span class="petal p1"></span><span class="petal p2"></span><span class="petal p3"></span><span class="petal p4"></span>' + FLOWER + '</div>' +
+    '<div class="hello">' + greeting() + '</div>' +
+    '<h1 class="wish">שיהיה לך יום נהדר' + (name ? ', ' + esc(name) : '') + '</h1>' +
+    '<div class="today-line">יום ' + (L ? DAY_NAME[L] : 'שבת') + ', ' + longDate(t) + '</div></section>';
+  h += '<button class="home-main" id="h-today"><span class="hm-ic">' + ic('cal') + '</span><span class="hm-txt"><b>מילוי מקום להיום</b><span>' + esc(sum) + '</span></span><span class="chev">' + ic('chevL') + '</span></button>';
+  h += '<div class="home-grid">' +
+    '<button class="home-tile sand" id="h-log"><span class="ht-ic">' + ic('list') + '</span><b>יומן</b><span>היעדרויות ודיווח</span></button>' +
+    '<button class="home-tile rose" id="h-sched"><span class="ht-ic">' + ic('grid') + '</span><b>מערכת</b><span>לפי מורה או כיתה</span></button></div>';
+  if (CFG.SYNC_URL) {
+    h += '<section class="sync-card"><div class="sc-top"><span class="sc-ic">' + ic('sync') + '</span><div><b>סנכרון בין הטלפון למחשב</b>' +
+      '<span>לוחצים כאן כדי שאותם נתונים יופיעו בכל המכשירים</span></div></div>' +
+      '<button class="btn primary" id="h-sync">' + ic('sync') + 'סנכרון עכשיו</button><div class="sc-note" id="h-sync-note">' + esc(lastSyncText()) + '</div></section>';
+  }
+  $('#view').innerHTML = h;
+  $('#h-today').onclick = function () { if (S.date !== t && !S.dirty) { S.date = t; loadDraft(); } goTab('today'); };
+  $('#h-log').onclick = function () { goTab('log'); };
+  $('#h-sched').onclick = function () { goTab('sched'); };
+  var hs = $('#h-sync'); if (hs) hs.onclick = function () { syncNow(false); };
+}
+
+/* ---------- סנכרון ---------- */
+function bytesToB64(u) { var s = ''; for (var i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); return btoa(s); }
+function streamBytes(bytes, T) { return new Response(new Blob([bytes]).stream().pipeThrough(new T('gzip'))).arrayBuffer().then(function (b) { return new Uint8Array(b); }); }
+function deriveKey(code, salt, usage) {
+  return crypto.subtle.importKey('raw', new TextEncoder().encode('sync|' + code), 'PBKDF2', false, ['deriveKey']).then(function (k) {
+    return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: salt, iterations: 150000, hash: 'SHA-256' }, k, { name: 'AES-GCM', length: 256 }, false, [usage]);
+  });
+}
+function sealStore(obj) {
+  var raw = new TextEncoder().encode(JSON.stringify(obj));
+  var z = !!window.CompressionStream;
+  var salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+  return (z ? streamBytes(raw, CompressionStream) : Promise.resolve(raw)).then(function (data) {
+    return deriveKey(S.code, salt, 'encrypt').then(function (key) { return crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, key, data); });
+  }).then(function (ct) { return JSON.stringify({ v: 1, z: z ? 1 : 0, salt: bytesToB64(salt), iv: bytesToB64(iv), ct: bytesToB64(new Uint8Array(ct)) }); });
+}
+function openStore(text) {
+  var o = JSON.parse(text);
+  return deriveKey(S.code, b64(o.salt), 'decrypt').then(function (key) {
+    return crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(o.iv) }, key, b64(o.ct));
+  }).then(function (buf) {
+    var u = new Uint8Array(buf);
+    return o.z ? streamBytes(u, DecompressionStream) : u;
+  }).then(function (u) { return JSON.parse(new TextDecoder().decode(u)); });
+}
+function syncToken() {
+  return crypto.subtle.digest('SHA-256', new TextEncoder().encode('mm-token|' + S.code)).then(function (b) {
+    return Array.prototype.map.call(new Uint8Array(b), function (x) { return (x < 16 ? '0' : '') + x.toString(16); }).join('');
+  });
+}
+function newer(a, b) { return (a && a.t || a && a.updatedAt || 0) >= (b && b.t || b && b.updatedAt || 0) ? a : b; }
+function mergeStores(L, R) {
+  var out = { days: {}, outsiders: [], edits: { cells: {}, headers: {} }, lastSync: L.lastSync };
+  var keys = {};
+  Object.keys(L.days).concat(Object.keys(R.days || {})).forEach(function (d) { keys[d] = true; });
+  Object.keys(keys).forEach(function (d) {
+    var a = L.days[d], b = (R.days || {})[d];
+    out.days[d] = !a ? b : !b ? a : ((a.updatedAt || 0) >= (b.updatedAt || 0) ? a : b);
+  });
+  (L.outsiders || []).concat(R.outsiders || []).forEach(function (n) { if (out.outsiders.indexOf(n) < 0) out.outsiders.push(n); });
+  ['cells', 'headers'].forEach(function (g) {
+    var A = L.edits[g] || {}, Bm = (R.edits && R.edits[g]) || {};
+    Object.keys(A).concat(Object.keys(Bm)).forEach(function (k) {
+      var a = A[k], b = Bm[k]; out.edits[g][k] = !a ? b : !b ? a : newer(a, b);
+    });
+  });
+  return out;
+}
+function syncNow(quiet) {
+  if (!CFG.SYNC_URL || S.syncing || !navigator.onLine && quiet) return Promise.resolve();
+  S.syncing = true; updateSync();
+  var hn = $('#h-sync'); if (hn) hn.classList.add('busy');
+  return fetch(CFG.SYNC_URL, { cache: 'no-store' }).then(function (r) { return r.text(); }).then(function (text) {
+    text = (text || '').trim();
+    if (!text || text.charAt(0) !== '{') return null;
+    return openStore(text).catch(function () { return null; });
+  }).then(function (remote) {
+    var merged = remote ? mergeStores(S.store, remote) : S.store;
+    return Promise.all([sealStore({ days: merged.days, outsiders: merged.outsiders, edits: merged.edits }), syncToken()]).then(function (a) {
+      return fetch(CFG.SYNC_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ token: a[1], data: a[0] }) })
+        .then(function (r) { return r.text(); }).then(function (res) {
+          if (/^DENIED|^ERR/.test(res)) throw new Error('denied');
+          merged.lastSync = Date.now();
+          S.store = merged; normalizeStore(); persist(); ingest();
+          if (!S.dirty) loadDraft();
+        });
+    });
+  }).then(function () {
+    S.syncing = false; render(); if (!quiet) toast('הנתונים מסונכרנים');
+  }).catch(function () {
+    S.syncing = false; render(); if (!quiet) toast('הסנכרון לא הצליח. בדקי שיש אינטרנט ונסי שוב.');
+  });
 }
 
 /* ---------- מסך היום ---------- */
@@ -373,7 +524,7 @@ function renderToday() {
     $('#view').innerHTML = h; bindDate(); $('#actionbar').innerHTML = ''; return;
   }
 
-  h += '<section class="card"><div class="sec-head"><h2>מי חסרה</h2><button class="link-btn" id="add-abs">' + ic('plus') + 'הוספה</button></div>';
+  h += '<section class="card rose-head"><div class="sec-head"><h2>מי חסרה</h2><button class="link-btn" id="add-abs">' + ic('plus') + 'הוספה</button></div>';
   if (!S.draft.absent.length) h += '<div class="empty">אין היעדרויות. כשמישהי חסרה, לוחצים על "הוספה".</div>';
   else h += '<div class="pills">' + S.draft.absent.map(function (id) {
     return '<span class="pill">' + esc(nameOf(id)) + '<button class="x" data-rm="' + esc(id) + '" aria-label="הסרה">' + ic('x') + '</button></span>';
@@ -382,7 +533,7 @@ function renderToday() {
 
   var slots = slotsFor();
   if (S.draft.absent.length) {
-    h += '<section class="card"><div class="sec-head"><h2>ממלאת מקום מבחוץ</h2><button class="link-btn" id="add-out">' + ic('plus') + 'הוספה</button></div>';
+    h += '<section class="card sand-head"><div class="sec-head"><h2>ממלאת מקום מבחוץ</h2><button class="link-btn" id="add-out">' + ic('plus') + 'הוספה</button></div>';
     if (!S.draft.outside.length) h += '<div class="empty">אם הגיעה ממלאת מקום מבחוץ, מוסיפים אותה כאן והיא תשובץ ראשונה.</div>';
     else {
       var hrs = {};
@@ -601,15 +752,15 @@ function openMessage() {
 function renderLog() {
   $('#actionbar').innerHTML = '';
   var mo = S.month, y = +mo.slice(0, 4), m = +mo.slice(5, 7);
-  var days = Object.keys(S.store.days).filter(function (d) { return d.slice(0, 7) === mo; }).sort().reverse();
+  var days = liveDays().filter(function (d) { return d.slice(0, 7) === mo; }).sort().reverse();
   var subs = allSubs().filter(function (r) { return r.date.slice(0, 7) === mo; });
   var absCount = days.reduce(function (n, d) { return n + (S.store.days[d].absent || []).length; }, 0);
   var covered = subs.filter(function (r) { return r.sub; }).length, missed = subs.length - covered;
   var h = '<div class="month-bar"><button class="date-nav" id="m-prev" aria-label="חודש קודם">' + ic('chevR') + '</button>' +
     '<div class="m">' + MONTHS[m - 1] + ' ' + y + '</div><button class="date-nav" id="m-next" aria-label="חודש הבא">' + ic('chevL') + '</button></div>';
   h += '<div class="stats"><div class="stat"><div class="n">' + absCount + '</div><div class="l">היעדרויות</div></div>' +
-    '<div class="stat"><div class="n">' + covered + '</div><div class="l">שעות שכוסו</div></div>' +
-    '<div class="stat"><div class="n">' + missed + '</div><div class="l">לא כוסו</div></div></div>';
+    '<div class="stat teal"><div class="n">' + covered + '</div><div class="l">שעות שכוסו</div></div>' +
+    '<div class="stat sand"><div class="n">' + missed + '</div><div class="l">לא כוסו</div></div></div>';
 
   var cnt = {}, outs = {};
   subs.forEach(function (r) {
@@ -673,7 +824,7 @@ function exportCsv(mo) {
         r.kind === 'swap' ? subNote(r) : '']);
     });
   rows.push([]); rows.push(['היעדרויות']); rows.push(['תאריך', 'יום', 'מורה']);
-  Object.keys(S.store.days).filter(function (d) { return d.slice(0, 7) === mo; }).sort().forEach(function (d) {
+  liveDays().filter(function (d) { return d.slice(0, 7) === mo; }).sort().forEach(function (d) {
     (S.store.days[d].absent || []).forEach(function (t) { rows.push([d.split('-').reverse().join('/'), DAY_NAME[letterOf(d)] || '', t]); });
   });
   var csv = '﻿' + rows.map(function (r) { return r.map(function (v) { v = String(v == null ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(','); }).join('\r\n');
@@ -683,17 +834,20 @@ function exportCsv(mo) {
 /* ---------- מערכת ---------- */
 function setCell(L, h, ti, val) {
   var row = S.sched[L][h - 1]; if (!row) return;
-  if (!S.store.schedule) S.store.schedule = { headers: S.rawHeaders.slice(), rows: clone(S.rawRows) };
-  S.store.schedule.rows[row.rowIndex][ti + 2] = norm(val);
-  persist(); ingest();
-}
-function renameTeacher(t, newName) {
-  newName = norm(newName); if (!newName || newName === t.id) return;
-  if (!S.store.schedule) S.store.schedule = { headers: S.rawHeaders.slice(), rows: clone(S.rawRows) };
-  S.store.schedule.headers[t.i] = newName;
-  persist(); ingest(); S.schedPick = newName;
+  S.store.edits.cells[row.rowIndex + '|' + ti] = { v: norm(val), t: Date.now() };
+  persist(); ingest(); syncNow(true);
 }
 
+function renameTeacher(t, newName) {
+  newName = norm(newName); if (!newName || newName === t.id) return;
+  S.store.edits.headers[t.i] = { v: newName, t: Date.now() };
+  persist(); ingest(); S.schedPick = newName; syncNow(true);
+}
+
+function hasEdits() {
+  var e = S.store.edits;
+  return ['cells', 'headers'].some(function (g) { return Object.keys(e[g]).some(function (k) { return e[g][k] && e[g][k].v != null; }); });
+}
 function renderSched() {
   $('#actionbar').innerHTML = '';
   var list = S.schedMode === 'teacher' ? S.T.filter(function (t) { return !t.external; }).map(function (t) { return [t.id, t.label]; }) : S.classes.map(function (c) { return [c, 'כיתה ' + c]; });
@@ -722,7 +876,7 @@ function renderSched() {
 
   h += '<section class="card" style="margin-top:22px"><div class="sec-head"><h2>גיבוי</h2></div><div class="empty" style="margin-bottom:6px">כל הנתונים נשמרים במכשיר הזה. כדאי להוריד גיבוי מדי פעם, ואפשר גם להעביר אותו למכשיר אחר.</div>' +
     '<div class="row-btns"><button class="btn small" id="bk-out">' + ic('down') + 'הורדת גיבוי</button><label class="btn small" style="cursor:pointer">' + ic('up') + 'טעינת גיבוי<input type="file" id="bk-in" accept=".json,application/json" hidden></label></div>' +
-    (S.store.schedule ? '<div class="row-btns"><button class="link-btn" id="reset-sched">חזרה למערכת המקורית</button></div>' : '') + '</section>';
+    (hasEdits() ? '<div class="row-btns"><button class="link-btn" id="reset-sched">חזרה למערכת המקורית</button></div>' : '') + '</section>';
   $('#view').innerHTML = h;
   $$('[data-mode]').forEach(function (b) { b.onclick = function () { S.schedMode = b.getAttribute('data-mode'); S.schedPick = ''; renderSched(); }; });
   $('#pick').onchange = function (e) { S.schedPick = e.target.value; renderSched(); };
@@ -757,7 +911,7 @@ function renderSched() {
         var d = JSON.parse(r.result);
         if (!d || typeof d !== 'object' || !d.days) throw new Error();
         if (!confirm('לטעון את הגיבוי? הנתונים שבמכשיר יוחלפו בנתוני הגיבוי.')) return;
-        S.store = d; if (!S.store.outsiders) S.store.outsiders = [];
+        S.store = d; normalizeStore();
         persist(); ingest(); loadDraft(); toast('הגיבוי נטען'); render();
       } catch (err) { toast('הקובץ הזה הוא לא גיבוי תקין'); }
     };
@@ -765,7 +919,9 @@ function renderSched() {
   };
   var rs = $('#reset-sched'); if (rs) rs.onclick = function () {
     if (!confirm('לבטל את כל השינויים שנעשו במערכת ובשמות ולחזור למערכת המקורית?')) return;
-    delete S.store.schedule; persist(); ingest(); S.schedPick = ''; renderSched();
+    var now = Date.now();
+    ['cells', 'headers'].forEach(function (g) { Object.keys(S.store.edits[g]).forEach(function (k) { S.store.edits[g][k] = { v: null, t: now }; }); });
+    persist(); ingest(); S.schedPick = ''; renderSched(); syncNow(true);
   };
 }
 
@@ -787,7 +943,7 @@ function renderLogin(err) {
 function openApp(code, fromLogin) {
   decrypt(code).then(function (base) {
     S.code = code; S.base = base; localStorage.setItem(CODE_STORE, code);
-    loadStore(); ingest(); loadDraft(); renderShell(); render();
+    loadStore(); ingest(); loadDraft(); renderShell(); render(); syncNow(true);
   }).catch(function () {
     localStorage.removeItem(CODE_STORE);
     renderLogin(fromLogin ? 'הקוד לא נכון. נסי שוב.' : '');
