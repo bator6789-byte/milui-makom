@@ -79,7 +79,7 @@ var S = {
   code: '', base: null, store: null,
   T: [], byId: {}, sched: {}, aides: [], knows: {}, classes: [], rawRows: [], rawHeaders: [],
   date: todayStr(), month: todayStr().slice(0, 7), tab: 'home', syncing: false,
-  draft: { absent: [], outside: [], assign: {} }, dirty: false,
+  draft: { absent: [], outside: [], outHours: {}, assign: {} }, dirty: false,
   schedMode: 'teacher', schedPick: ''
 };
 
@@ -120,6 +120,10 @@ function allSubs() {
   return out;
 }
 
+function isMale(n) { n = norm(n); var M = (window.APP_CONFIG && APP_CONFIG.MALE) || []; return /^הרב/.test(n) || M.indexOf(n) >= 0 || M.indexOf(n.split(' ')[0]) >= 0; }
+/* לשון נקבה או זכר לפי המורה */
+function g(id, f, m) { var t = S.byId[id]; return (t ? t.male : isMale(id)) ? m : f; }
+
 function chargedTo(a) { return a.kind === 'swap' ? a.via : a.kind === 'teacher' ? a.sub : null; }
 
 /* ---------- נתונים ---------- */
@@ -139,7 +143,7 @@ function ingest() {
     var parts = id.split(' '), home = null, name = id;
     var last = parts[parts.length - 1];
     if (parts.length > 1 && clsOf(last) && last.replace(/'/g, '').length <= 3) { home = clsOf(last); name = parts.slice(0, -1).join(' '); }
-    var t = { id: id, i: i, name: name, home: home, external: ext.indexOf(name) >= 0 || ext.indexOf(id) >= 0 };
+    var t = { id: id, i: i, name: name, home: home, male: isMale(name), external: ext.indexOf(name) >= 0 || ext.indexOf(id) >= 0 };
     var first = name.split(' ')[0];
     nameCount[first] = (nameCount[first] || 0) + 1;
     S.T.push(t); S.byId[id] = t;
@@ -189,7 +193,7 @@ function loadDraft() {
   (day.subs || []).forEach(function (r) {
     if (r.sub) assign[r.hour + '|' + r.absent] = { sub: r.sub, kind: r.kind, source: r.source, via: r.via, viaCls: r.viaCls };
   });
-  S.draft = { absent: (day.absent || []).slice(), outside: (day.outside || []).slice(), assign: assign };
+  S.draft = { absent: (day.absent || []).slice(), outside: (day.outside || []).slice(), outHours: clone(day.outHours || {}), assign: assign };
   S.dirty = false;
 }
 
@@ -238,7 +242,9 @@ function candidates(slot) {
 
   /* ממלאות מקום מבחוץ: קודם כל */
   S.draft.outside.forEach(function (n) {
-    var c = { id: 'out:' + n, sub: n, label: n + ' · מבחוץ', kind: 'outside', source: 'ממלאת מקום מבחוץ', score: -50 };
+    var oh = S.draft.outHours[n];
+    if (oh && (slot.h < oh[0] || slot.h > oh[1])) return; /* לא נמצאת בשעה הזו */
+    var c = { id: 'out:' + n, sub: n, label: n + ' · מבחוץ', kind: 'outside', source: g(n, 'ממלאת מקום מבחוץ', 'ממלא מקום מבחוץ') + (oh ? ' · שעות ' + oh[0] + '–' + oh[1] : ''), score: -50 };
     if (hourBusy[n]) { c.reason = 'כבר בכיתה אחרת בשעה הזו'; blocked.push(c); } else ok.push(c);
   });
 
@@ -247,7 +253,7 @@ function candidates(slot) {
     var info = srcInfo(row[t.i]); if (!info) return;
     if (info.ownOnly && t.home !== slot.cls) return;
     var w = tl.week[t.id] || 0, m = tl.month[t.id] || 0, bal = w * 4 + m * 0.5;
-    var why = used[t.id] ? 'כבר מחליפה היום' : w >= WEEK_LIMIT ? 'כבר החליפה פעמיים השבוע' : '';
+    var why = used[t.id] ? g(t.id, 'כבר מחליפה היום', 'כבר מחליף היום') : w >= WEEK_LIMIT ? g(t.id, 'כבר החליפה פעמיים השבוע', 'כבר החליף פעמיים השבוע') : '';
 
     /* המחנכת נכנסת לכיתה שלה, והמורה המקצועית שבכיתה עוברת למילוי המקום */
     if (t.home && t.home !== slot.cls) {
@@ -257,7 +263,7 @@ function candidates(slot) {
         if (clsOf(pc) !== t.home || isRobot(pc) || hourBusy[p.id]) return;
         var pk = !!S.knows[p.id][slot.cls];
         var c = { id: 'swap:' + t.id + '>' + p.id, sub: p.id, via: t.id, viaCls: t.home, kind: 'swap', source: info.label,
-          label: (S.byId[p.id].label) + ' ← ' + t.name + ' בכיתתה', knows: pk, week: w, month: m,
+          label: (S.byId[p.id].label) + ' ← ' + t.name + (t.male ? ' בכיתתו' : ' בכיתתה'), knows: pk, week: w, month: m,
           score: 50 + info.tier * 10 + (pk ? 0 : 20) + bal };
         if (why) { c.reason = why; blocked.push(c); } else ok.push(c);
       });
@@ -306,7 +312,7 @@ function subLabel(a) {
 }
 function subNote(a) {
   if (!a) return '';
-  if (a.kind === 'swap') { var v = S.byId[a.via]; return (v ? v.name : a.via) + ' נכנסת לכיתתה ' + (a.viaCls || ''); }
+  if (a.kind === 'swap') { var v = S.byId[a.via]; return (v ? v.name : a.via) + g(a.via, ' נכנסת לכיתתה ', ' נכנס לכיתתו ') + (a.viaCls || ''); }
   return a.source || '';
 }
 
@@ -322,7 +328,7 @@ function buildMessage() {
       if (a) {
         if (a.kind === 'aide') txt = a.sub + ' (סייעת) בכיתתה';
         else if (a.kind === 'outside') txt = a.sub;
-        else if (a.kind === 'swap') txt = msgOf(a.sub) + ', ' + msgOf(a.via) + ' בכיתתה';
+        else if (a.kind === 'swap') txt = msgOf(a.sub) + ', ' + msgOf(a.via) + g(a.via, ' בכיתתה', ' בכיתתו');
         else txt = msgOf(a.sub);
       }
       lines.push(s.h + '. ' + s.cls + '- ' + txt + (s.robot ? ' מול רובוטיקה' : ''));
@@ -336,7 +342,7 @@ function buildMessage() {
 function saveDay() {
   var slots = slotsFor();
   var day = {
-    absent: S.draft.absent.slice(), outside: S.draft.outside.slice(), updatedAt: Date.now(),
+    absent: S.draft.absent.slice(), outside: S.draft.outside.slice(), outHours: clone(S.draft.outHours), updatedAt: Date.now(),
     subs: slots.map(function (s) {
       var a = S.draft.assign[s.key] || {};
       return { hour: s.h, cls: s.cls, absent: s.absent, sub: a.sub || '', kind: a.kind || '', source: a.source || '', via: a.via || '', viaCls: a.viaCls || '' };
@@ -539,8 +545,8 @@ function renderToday() {
       var hrs = {};
       Object.keys(S.draft.assign).forEach(function (k) { var a = S.draft.assign[k]; if (a.kind === 'outside') (hrs[a.sub] = hrs[a.sub] || []).push(k); });
       h += '<div class="pills">' + S.draft.outside.map(function (n) {
-        var c = (hrs[n] || []).length;
-        return '<span class="pill neutral">' + esc(n) + (c ? ' · ' + c + ' שעות' : '') + '<button class="x" data-rmo="' + esc(n) + '" aria-label="הסרה">' + ic('x') + '</button></span>';
+        var c = (hrs[n] || []).length, oh = S.draft.outHours[n];
+        return '<span class="pill neutral"><span data-eo="' + esc(n) + '" style="cursor:pointer">' + esc(n) + (oh ? ' · שעות ' + oh[0] + '–' + oh[1] : '') + (c ? ' · שובצה ל-' + c : '') + '</span><button class="x" data-rmo="' + esc(n) + '" aria-label="הסרה">' + ic('x') + '</button></span>';
       }).join('') + '</div>';
     }
     h += '</section>';
@@ -575,6 +581,7 @@ function renderToday() {
   $('#add-abs').onclick = openAbsentSheet;
   var ao = $('#add-out'); if (ao) ao.onclick = openOutsideSheet;
   $$('[data-rm]').forEach(function (b) { b.onclick = function () { toggleAbsent(b.getAttribute('data-rm')); render(); }; });
+  $$('[data-eo]').forEach(function (b) { b.onclick = function () { openOutsideSheet(b.getAttribute('data-eo')); }; });
   $$('[data-rmo]').forEach(function (b) { b.onclick = function () { removeOutside(b.getAttribute('data-rmo')); render(); }; });
   $$('[data-slot]').forEach(function (b) {
     b.onclick = function () { var s = slots.filter(function (x) { return x.key === b.getAttribute('data-slot'); })[0]; if (s) openPicker(s); };
@@ -613,15 +620,17 @@ function toggleAbsent(id) {
   clearAssignmentsOf(id);
   autoFill(); S.dirty = true;
 }
-function addOutside(n) {
-  n = norm(n); if (!n || S.draft.outside.indexOf(n) >= 0) return;
-  S.draft.outside.push(n);
+function addOutside(n, from, to) {
+  n = norm(n); if (!n) return;
+  if (from && to) S.draft.outHours[n] = [Math.min(from, to), Math.max(from, to)]; else delete S.draft.outHours[n];
+  if (S.draft.outside.indexOf(n) < 0) S.draft.outside.push(n);
   if (S.store.outsiders.indexOf(n) < 0) { S.store.outsiders.push(n); persist(); }
   /* ממלאת מבחוץ מקבלת עדיפות: משבצים מחדש את כל השעות */
   S.draft.assign = {}; autoFill(); S.dirty = true;
 }
 function removeOutside(n) {
   S.draft.outside = S.draft.outside.filter(function (x) { return x !== n; });
+  delete S.draft.outHours[n];
   Object.keys(S.draft.assign).forEach(function (k) { var a = S.draft.assign[k]; if (a.kind === 'outside' && a.sub === n) delete S.draft.assign[k]; });
   autoFill(); S.dirty = true;
 }
@@ -656,7 +665,7 @@ function openAbsentSheet() {
     function opt(t) {
       var on = S.draft.absent.indexOf(t.id) >= 0;
       return '<button class="opt' + (on ? ' sel' : '') + '" data-t="' + esc(t.id) + '"><span class="o-main"><div class="o-name">' + esc(t.name) + '</div>' +
-        (t.home ? '<div class="o-meta">מחנכת ' + esc(t.home) + '</div>' : '') + '</span><span class="check">' + ic('check') + '</span></button>';
+        (t.home ? '<div class="o-meta">' + (t.male ? 'מחנך ' : 'מחנכת ') + esc(t.home) + '</div>' : '') + '</span><span class="check">' + ic('check') + '</span></button>';
     }
     var h = '';
     if (home.length) h += '<div class="group-label">מחנכות</div>' + home.map(opt).join('');
@@ -677,24 +686,34 @@ function openAbsentSheet() {
     });
 }
 
-function openOutsideSheet() {
+function openOutsideSheet(editName) {
+  var L = letterOf(S.date), mx = MAX_H[L] || 6;
   var prev = S.store.outsiders.filter(function (n) { return S.draft.outside.indexOf(n) < 0; });
-  openSheet('ממלאת מקום מבחוץ', 'היא תשובץ ראשונה לשעות של המורות החסרות. אפשר לשנות כל שעה בנפרד.',
-    '<form id="of" style="display:flex;gap:8px;margin:0 6px 10px"><input id="on" class="field" placeholder="שם מלא" autocomplete="off" style="flex:1"><button class="btn primary small" type="submit">הוספה</button></form>' +
+  var oh = editName ? S.draft.outHours[editName] : null;
+  var f0 = oh ? oh[0] : 1, t0 = oh ? oh[1] : mx;
+  function opts(sel) { var o = ''; for (var k = 1; k <= mx; k++) o += '<option value="' + k + '"' + (k === sel ? ' selected' : '') + '>' + k + '</option>'; return o; }
+  openSheet(editName ? 'שעות של ' + editName : 'ממלאת מקום מבחוץ', 'היא תשובץ ראשונה, רק בשעות שבהן היא נמצאת. אפשר לשנות כל שעה בנפרד.',
+    '<form id="of" style="margin:0 6px 10px">' +
+    '<input id="on" class="field" placeholder="שם מלא" autocomplete="off" style="width:100%;margin-bottom:10px" value="' + esc(editName || '') + '"' + (editName ? ' readonly' : '') + '>' +
+    '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:600">מגיעה משעה <select id="of1" class="field" style="width:76px">' + opts(f0) + '</select> עד שעה <select id="of2" class="field" style="width:76px">' + opts(t0) + '</select></div>' +
+    '<div id="ocnt" class="sheet-sub" style="padding:8px 0 0"></div>' +
+    '<button class="btn primary" type="submit" style="width:100%;margin-top:10px">' + (editName ? 'עדכון' : 'הוספה') + '</button></form>' +
     '<div class="err" id="oerr" style="margin:0 8px"></div>' +
-    (prev.length ? '<div class="group-label">הגיעו בעבר</div>' + prev.map(function (n) {
+    (!editName && prev.length ? '<div class="group-label">הגיעו בעבר (לוחצים כדי למלא את השם)</div>' + prev.map(function (n) {
       return '<button class="opt" data-o="' + esc(n) + '"><span class="o-main"><div class="o-name">' + esc(n) + '</div></span><span class="check">' + ic('plus') + '</span></button>';
     }).join('') : ''),
     '', function (root) {
+      function cnt() { var a = +$('#of1', root).value, b = +$('#of2', root).value; $('#ocnt', root).textContent = 'סה"כ ' + (Math.abs(b - a) + 1) + ' שעות (משעה ' + Math.min(a, b) + ' עד שעה ' + Math.max(a, b) + ')'; }
+      cnt(); $('#of1', root).onchange = cnt; $('#of2', root).onchange = cnt;
       $('#of', root).onsubmit = function (e) {
         e.preventDefault();
         var v = norm($('#on', root).value);
         if (!v) { $('#oerr', root).textContent = 'צריך לכתוב שם'; return; }
-        addOutside(v); closeSheet();
+        addOutside(v, +$('#of1', root).value, +$('#of2', root).value); closeSheet();
       };
       $('#on', root).oninput = function () { $('#oerr', root).textContent = ''; };
-      $$('[data-o]', root).forEach(function (b) { b.onclick = function () { addOutside(b.getAttribute('data-o')); closeSheet(); }; });
-      setTimeout(function () { $('#on', root).focus(); }, 50);
+      $$('[data-o]', root).forEach(function (b) { b.onclick = function () { $('#on', root).value = b.getAttribute('data-o'); $('#oerr', root).textContent = ''; }; });
+      if (!editName) setTimeout(function () { $('#on', root).focus(); }, 50);
     });
 }
 
@@ -703,8 +722,8 @@ function openPicker(slot) {
   function row(x, i, off) {
     var on = cur && cur.sub === x.sub && cur.kind === x.kind && (cur.via || '') === (x.via || '');
     var meta = [];
-    if (x.kind === 'swap') { meta.push(S.byId[x.via].name + ': ' + x.source); if (x.knows) meta.push(S.byId[x.sub].name + ' מכירה את הכיתה'); }
-    else { meta.push(x.source); if (x.kind === 'teacher' && x.own) meta.push('הכיתה שלה'); else if (x.kind === 'teacher' && x.knows) meta.push('מכירה את הכיתה'); }
+    if (x.kind === 'swap') { meta.push(S.byId[x.via].name + ': ' + x.source); if (x.knows) meta.push(S.byId[x.sub].name + g(x.sub, ' מכירה את הכיתה', ' מכיר את הכיתה')); }
+    else { meta.push(x.source); if (x.kind === 'teacher' && x.own) meta.push(g(x.sub, 'הכיתה שלה', 'הכיתה שלו')); else if (x.kind === 'teacher' && x.knows) meta.push(g(x.sub, 'מכירה את הכיתה', 'מכיר את הכיתה')); }
     if ((x.kind === 'teacher' || x.kind === 'swap')) meta.push('השבוע: ' + x.week);
     if (off) meta = [x.reason];
     return '<button class="opt' + (on ? ' sel' : '') + (off ? ' off' : '') + '"' + (off ? ' disabled' : ' data-i="' + i + '"') + '>' +
@@ -765,7 +784,11 @@ function renderLog() {
   var cnt = {}, outs = {};
   subs.forEach(function (r) {
     var who = chargedTo(r); if (who) cnt[who] = (cnt[who] || 0) + 1;
-    if (r.kind === 'outside' && r.sub) { var o = outs[r.sub] = outs[r.sub] || { hours: 0, cls: {}, days: {} }; o.hours++; o.cls[r.cls] = true; o.days[r.date] = true; }
+    if (r.kind === 'outside' && r.sub) { var o = outs[r.sub] = outs[r.sub] || { hours: 0, here: 0, cls: {}, days: {} }; o.hours++; o.cls[r.cls] = true; o.days[r.date] = true; }
+  });
+  days.forEach(function (d) {
+    var oh = S.store.days[d].outHours || {};
+    Object.keys(oh).forEach(function (n) { var o = outs[n] = outs[n] || { hours: 0, here: 0, cls: {}, days: {} }; o.here += oh[n][1] - oh[n][0] + 1; o.days[d] = true; });
   });
   var names = Object.keys(cnt).sort(function (a, b) { return cnt[b] - cnt[a]; });
   if (names.length) {
@@ -778,7 +801,7 @@ function renderLog() {
   if (on.length) {
     h += '<section class="card"><div class="sec-head"><h2>ממלאות מקום מבחוץ</h2></div>' + on.map(function (n) {
       var o = outs[n];
-      return '<div class="log-line" style="justify-content:space-between"><span><b style="font-weight:600">' + esc(n) + '</b> · ' + esc(Object.keys(o.cls).join(', ')) + '</span><span style="color:var(--muted)">' + o.hours + ' שעות · ' + Object.keys(o.days).length + ' ימים</span></div>';
+      return '<div class="log-line" style="justify-content:space-between"><span><b style="font-weight:600">' + esc(n) + '</b> · ' + esc(Object.keys(o.cls).join(', ')) + '</span><span style="color:var(--muted)">' + (o.here ? 'נוכחות ' + o.here + ' שעות · ' : '') + 'מילוי ' + o.hours + ' שעות · ' + Object.keys(o.days).length + ' ימים</span></div>';
     }).join('') + '</section>';
   }
   if (!days.length) h += '<div class="card"><div class="empty">לא נרשמו מילויי מקום בחודש הזה.</div></div>';
