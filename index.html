@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>מילוי מקום</title>
+<meta name="theme-color" content="#F6F6F3">
+<meta name="robots" content="noindex, nofollow">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="מילוי מקום">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;500;600&family=Rubik:wght@500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app" class="app">
+  <header class="top">
+    <div class="brand">
+      <img src="icons/icon.svg" alt="" class="brand-logo" width="34" height="34">
+      <div>
+        <div class="brand-title">מילוי מקום</div>
+        <div class="brand-sub" id="school-name">נצח ישראל</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span class="sync" id="sync"></span>
+    </div>
+  </header>
+  <div id="banner"></div>
+  <main id="view" class="view"></main>
+  <div id="actionbar" class="actionbar"></div>
+  <nav class="tabs" id="tabs"></nav>
+</div>
+<div id="sheet-root"></div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="config.js"></script>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
