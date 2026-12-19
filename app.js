@@ -265,11 +265,14 @@ function candidates(slot) {
 
   S.T.forEach(function (t) {
     if (t.external || awayAt(t.id, slot.h)) return;
-    var tk = clsOf(row[t.i]), info = tk && tripOf(tk, slot.h) ? { tier: 0, label: 'הכיתה ' + tk + ' ביציאה' } : srcInfo(row[t.i]);
+    var tk = clsOf(row[t.i]), freed = !!(tk && tripOf(tk, slot.h));
+    var info = freed ? { tier: 0, label: 'הכיתה ' + tk + ' ביציאה' } : srcInfo(row[t.i]);
+    if (freed && t.name === CFG.ME) freed = false; /* אודליה עצמה: לא מקדימים אותה */
     if (!info) return;
     if (info.ownOnly && t.home !== slot.cls) return;
     var w = tl.week[t.id] || 0, m = tl.month[t.id] || 0, bal = w * 4 + m * 0.5;
-    var why = used[t.id] ? g(t.id, 'כבר מחליפה היום', 'כבר מחליף היום') : w >= WEEK_LIMIT ? g(t.id, 'כבר החליפה פעמיים השבוע', 'כבר החליף פעמיים השבוע') : '';
+    /* מורה שהתפנתה בגלל יציאה של הכיתה שלה משובצת תמיד קודם, גם אם כבר החליפה */
+    var why = freed ? '' : used[t.id] ? g(t.id, 'כבר מחליפה היום', 'כבר מחליף היום') : w >= WEEK_LIMIT ? g(t.id, 'כבר החליפה פעמיים השבוע', 'כבר החליף פעמיים השבוע') : '';
 
     /* המחנכת נכנסת לכיתה שלה, והמורה המקצועית שבכיתה עוברת למילוי המקום */
     if (t.home && t.home !== slot.cls && !tripOf(t.home, slot.h)) {
@@ -288,7 +291,7 @@ function candidates(slot) {
     var knows = !!S.knows[t.id][slot.cls];
     var base = t.home === slot.cls ? 0 : knows ? 100 : 200;
     var d = { id: t.id, sub: t.id, label: t.label, kind: 'teacher', source: info.label, knows: knows, own: t.home === slot.cls, week: w, month: m,
-      score: base + info.tier * 10 + bal };
+      score: freed ? -40 + (knows ? 0 : 5) + bal * 0.25 : base + info.tier * 10 + bal };
     if (why) { d.reason = why; blocked.push(d); } else ok.push(d);
   });
 
@@ -296,7 +299,9 @@ function candidates(slot) {
     if (a.cls !== slot.cls) return;
     var av = a.avail[L]; if (!av) return;
     if (av !== 'all' && !av[slot.h]) return;
-    ok.push({ id: 'aide:' + a.name, sub: a.name, label: a.name + ' · סייעת', kind: 'aide', source: 'נשארת בכיתתה', knows: true, score: 235 });
+    /* סייעת שמוגדרת "ראשונה" (תהילה בד4) היא האפשרות הראשונה בכיתה שלה */
+    var first = ((CFG.AIDES_FIRST) || []).indexOf(a.name) >= 0;
+    ok.push({ id: 'aide:' + a.name, sub: a.name, label: a.name + ' · סייעת', kind: 'aide', source: 'נשארת בכיתתה', knows: true, score: first ? -60 : 235 });
   });
   ok.sort(function (a, b) { return a.score - b.score; });
   return { ok: ok, blocked: blocked };
