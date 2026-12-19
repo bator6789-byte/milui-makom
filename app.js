@@ -79,7 +79,7 @@ var S = {
   code: '', base: null, store: null,
   T: [], byId: {}, sched: {}, aides: [], knows: {}, classes: [], rawRows: [], rawHeaders: [],
   date: todayStr(), month: todayStr().slice(0, 7), tab: 'home', syncing: false,
-  draft: { absent: [], absHours: {}, trips: [], outside: [], outHours: {}, assign: {} }, dirty: false,
+  draft: { absent: [], absHours: {}, trips: [], outside: [], outHours: {}, outFor: {}, assign: {} }, dirty: false,
   schedMode: 'teacher', schedPick: ''
 };
 
@@ -193,9 +193,25 @@ function loadDraft() {
   (day.subs || []).forEach(function (r) {
     if (r.sub) assign[r.hour + '|' + r.absent] = { sub: r.sub, kind: r.kind, source: r.source, via: r.via, viaCls: r.viaCls };
   });
-  S.draft = { absent: (day.absent || []).slice(), absHours: clone(day.absHours || {}), trips: clone(day.trips || []), outside: (day.outside || []).slice(), outHours: clone(day.outHours || {}), assign: assign };
+  S.draft = { absent: (day.absent || []).slice(), absHours: clone(day.absHours || {}), trips: clone(day.trips || []), outside: (day.outside || []).slice(), outHours: clone(day.outHours || {}), outFor: clone(day.outFor || {}), assign: assign };
   S.dirty = false;
+  /* טיוטה שלא נשמרה: חוזרים אליה */
+  var dr = getDrafts()[S.date];
+  if (dr && dr.draft) {
+    var x = dr.draft;
+    S.draft = { absent: x.absent || [], absHours: x.absHours || {}, trips: x.trips || [], outside: x.outside || [], outHours: x.outHours || {}, outFor: x.outFor || {}, assign: x.assign || {} };
+    S.dirty = true;
+  }
 }
+var DRAFTS = 'mm-drafts-v1';
+function getDrafts() { try { return JSON.parse(localStorage.getItem(DRAFTS)) || {}; } catch (e) { return {}; } }
+function keepDraft() {
+  if (!S.draft || !S.store) return;
+  var D = getDrafts();
+  if (S.dirty) D[S.date] = { draft: S.draft, t: Date.now() }; else delete D[S.date];
+  try { localStorage.setItem(DRAFTS, JSON.stringify(D)); } catch (e) { }
+}
+function dropDraft() { var D = getDrafts(); delete D[S.date]; localStorage.setItem(DRAFTS, JSON.stringify(D)); }
 
 /* ---------- כללי השיבוץ ---------- */
 /* מי לא נמצאת בבית הספר בשעה מסוימת */
@@ -203,6 +219,7 @@ function inRange(r, h) { return !r || (h >= r[0] && h <= r[1]); }
 function absentAt(id, h) { return S.draft.absent.indexOf(id) >= 0 && inRange(S.draft.absHours[id], h); }
 function tripOf(cls, h) { return S.draft.trips.filter(function (t) { return t.cls === cls && inRange([t.from, t.to], h); })[0] || null; }
 function escortTrip(id, h) { return S.draft.trips.filter(function (t) { return (t.with || []).indexOf(id) >= 0 && inRange([t.from, t.to], h); })[0] || null; }
+function isEscort(id) { return S.draft.trips.some(function (t) { return (t.with || []).indexOf(id) >= 0; }); }
 function awayAt(id, h) { return absentAt(id, h) || !!escortTrip(id, h); }
 function awayIds() {
   var ids = S.draft.absent.slice();
@@ -259,12 +276,13 @@ function candidates(slot) {
   S.draft.outside.forEach(function (n) {
     var oh = S.draft.outHours[n];
     if (oh && (slot.h < oh[0] || slot.h > oh[1])) return; /* לא נמצאת בשעה הזו */
-    var c = { id: 'out:' + n, sub: n, label: n + ' · מבחוץ', kind: 'outside', source: g(n, 'ממלאת מקום מבחוץ', 'ממלא מקום מבחוץ') + (oh ? ' · שעות ' + oh[0] + '–' + oh[1] : ''), score: -50 };
+    var mine = S.draft.outFor[n] && S.draft.outFor[n] === slot.absent;
+    var c = { id: 'out:' + n, sub: n, label: n + ' · מבחוץ', kind: 'outside', source: (mine ? 'הגיעה במקום ' + (S.byId[slot.absent] ? S.byId[slot.absent].name : slot.absent) : g(n, 'ממלאת מקום מבחוץ', 'ממלא מקום מבחוץ')) + (oh ? ' · שעות ' + oh[0] + '–' + oh[1] : ''), score: mine ? -100 : -55 };
     if (hourBusy[n]) { c.reason = 'כבר בכיתה אחרת בשעה הזו'; blocked.push(c); } else ok.push(c);
   });
 
   S.T.forEach(function (t) {
-    if (t.external || awayAt(t.id, slot.h)) return;
+    if (t.external || awayAt(t.id, slot.h) || isEscort(t.id)) return;
     var tk = clsOf(row[t.i]), freed = !!(tk && tripOf(tk, slot.h));
     var info = freed ? { tier: 0, label: 'הכיתה ' + tk + ' ביציאה' } : srcInfo(row[t.i]);
     if (freed && t.name === CFG.ME) freed = false; /* אודליה עצמה: לא מקדימים אותה */
@@ -277,7 +295,7 @@ function candidates(slot) {
     /* המחנכת נכנסת לכיתה שלה, והמורה המקצועית שבכיתה עוברת למילוי המקום */
     if (t.home && t.home !== slot.cls && !tripOf(t.home, slot.h)) {
       S.T.forEach(function (p) {
-        if (p.id === t.id || p.external || awayAt(p.id, slot.h) || p.home === t.home) return;
+        if (p.id === t.id || p.external || awayAt(p.id, slot.h) || isEscort(p.id) || p.home === t.home) return;
         var pc = row[p.i];
         if (clsOf(pc) !== t.home || isRobot(pc) || hourBusy[p.id]) return;
         var pk = !!S.knows[p.id][slot.cls];
@@ -310,6 +328,12 @@ function candidates(slot) {
 function pickOf(x) { return { sub: x.sub, kind: x.kind, source: x.source, via: x.via, viaCls: x.viaCls }; }
 
 function autoFill() {
+  /* קודם: ממלאת מקום מבחוץ מקבלת את כל השעות של המורה שבמקומה הגיעה */
+  slotsFor().forEach(function (sl) {
+    if (S.draft.assign[sl.key]) return;
+    var c = candidates(sl).ok.filter(function (x) { return x.kind === 'outside' && S.draft.outFor[x.sub] === sl.absent; })[0];
+    if (c) S.draft.assign[sl.key] = pickOf(c);
+  });
   var open = slotsFor().filter(function (s) { return !S.draft.assign[s.key]; });
   while (open.length) {
     var best = null;
@@ -328,6 +352,7 @@ function subLabel(a) {
   if (!a) return '';
   if (a.kind === 'aide') return a.sub + ' · סייעת';
   if (a.kind === 'outside') return a.sub + ' · מבחוץ';
+  if (a.kind === 'custom') return a.sub;
   if (a.kind === 'swap') return nameOf(a.sub);
   return nameOf(a.sub);
 }
@@ -366,7 +391,7 @@ function buildMessage() {
 function saveDay() {
   var slots = slotsFor();
   var day = {
-    absent: S.draft.absent.slice(), absHours: clone(S.draft.absHours), trips: clone(S.draft.trips), outside: S.draft.outside.slice(), outHours: clone(S.draft.outHours), updatedAt: Date.now(),
+    absent: S.draft.absent.slice(), absHours: clone(S.draft.absHours), trips: clone(S.draft.trips), outside: S.draft.outside.slice(), outHours: clone(S.draft.outHours), outFor: clone(S.draft.outFor), updatedAt: Date.now(),
     subs: slots.map(function (s) {
       var a = S.draft.assign[s.key] || {};
       return { hour: s.h, cls: s.cls, absent: s.absent, sub: a.sub || '', kind: a.kind || '', source: a.source || '', via: a.via || '', viaCls: a.viaCls || '' };
@@ -406,6 +431,7 @@ function renderShell() {
 function goTab(t) { S.tab = t; renderShell(); render(); window.scrollTo(0, 0); }
 
 function render() {
+  keepDraft();
   updateSync();
   document.body.classList.toggle('on-home', S.tab === 'home');
   if (S.tab === 'home') renderHome();
@@ -582,7 +608,7 @@ function renderToday() {
       Object.keys(S.draft.assign).forEach(function (k) { var a = S.draft.assign[k]; if (a.kind === 'outside') (hrs[a.sub] = hrs[a.sub] || []).push(k); });
       h += '<div class="pills">' + S.draft.outside.map(function (n) {
         var c = (hrs[n] || []).length, oh = S.draft.outHours[n];
-        return '<span class="pill neutral"><span data-eo="' + esc(n) + '" style="cursor:pointer">' + esc(n) + (oh ? ' · שעות ' + oh[0] + '–' + oh[1] : '') + (c ? ' · שובצה ל-' + c : '') + '</span><button class="x" data-rmo="' + esc(n) + '" aria-label="הסרה">' + ic('x') + '</button></span>';
+        return '<span class="pill neutral"><span data-eo="' + esc(n) + '" style="cursor:pointer">' + esc(n) + (S.draft.outFor[n] ? ' · במקום ' + esc(S.byId[S.draft.outFor[n]] ? S.byId[S.draft.outFor[n]].name : S.draft.outFor[n]) : '') + (oh ? ' · שעות ' + oh[0] + '–' + oh[1] : '') + (c ? ' · שובצה ל-' + c : '') + '</span><button class="x" data-rmo="' + esc(n) + '" aria-label="הסרה">' + ic('x') + '</button></span>';
       }).join('') + '</div>';
     }
     h += '</section>';
@@ -593,16 +619,17 @@ function renderToday() {
     if (!slots.length) h += '<div class="card"><div class="empty">אין שיעורים שצריך לכסות: למורות החסרות ולמלוות אין שיעורים בכיתה בשעות האלה.</div></div>';
     else {
       h += '<div class="progress"><span style="width:' + Math.round(done / slots.length * 100) + '%"></span></div>';
-      var byH = {};
-      slots.forEach(function (s) { (byH[s.h] = byH[s.h] || []).push(s); });
-      Object.keys(byH).sort(function (a, b) { return a - b; }).forEach(function (hr) {
-        h += '<div class="hour"><div class="hour-label">שעה ' + hr + '</div>';
-        byH[hr].forEach(function (s) {
-          var a = S.draft.assign[s.key], t = S.byId[s.absent];
-          var meta = 'במקום ' + (t ? t.name : s.absent) + (s.trip ? g(s.absent, ' (מלווה את ', ' (מלווה את ') + s.trip + ')' : '') + (s.robot ? ' · מול רובוטיקה' : '');
+      var byT = {}, orderT = [];
+      slots.forEach(function (s) { if (!byT[s.absent]) { byT[s.absent] = []; orderT.push(s.absent); } byT[s.absent].push(s); });
+      orderT.forEach(function (id) {
+        var tt = S.byId[id], tr = byT[id].filter(function (x) { return x.trip; })[0];
+        h += '<div class="hour"><div class="hour-label">במקום ' + esc(tt ? tt.label : id) + (tr ? ' · מלווה את ' + esc(tr.trip) : '') + (S.draft.absHours[id] ? ' · ' + hoursTxt(S.draft.absHours[id]) : '') + '</div>';
+        byT[id].sort(function (a, b) { return a.h - b.h; }).forEach(function (s) {
+          var a = S.draft.assign[s.key];
+          var meta = 'כיתה ' + s.cls + (s.robot ? ' · מול רובוטיקה' : '');
           if (a) meta += ' · ' + subNote(a);
           h += '<button class="slot' + (a ? '' : ' open') + '" data-slot="' + esc(s.key) + '">' +
-            '<span class="cls">' + esc(s.cls) + '</span><span class="slot-main"><span class="sub-name">' +
+            '<span class="cls hr"><small>שעה</small>' + s.h + '</span><span class="slot-main"><span class="sub-name">' +
             (a ? esc(subLabel(a)) + (a.kind === 'swap' ? ' <span class="tag good">החלפת כיתות</span>' : '') : 'לבחור מחליפה') +
             '</span><span class="slot-meta">' + esc(meta) + '</span></span><span class="chev">' + ic('chevL') + '</span></button>';
         });
@@ -631,17 +658,21 @@ function renderToday() {
   var bar = '';
   if (slots.length || S.dirty) {
     bar = '<div class="actionbar-inner"><button class="btn primary" id="save-btn">' + ic('save') + (S.dirty ? 'שמירה' : 'נשמר') + '</button>' +
-      (slots.length ? '<button class="btn" id="msg-btn">' + ic('chat') + 'הודעה לוואטסאפ</button>' : '') + '</div>';
+      (slots.length ? '<button class="btn" id="msg-btn">' + ic('chat') + 'הודעה לוואטסאפ</button>' : '') +
+      (S.dirty ? '<button class="btn ghost small" id="undo-btn" title="ביטול השינויים שלא נשמרו">ביטול</button>' : '') + '</div>';
   }
   $('#actionbar').innerHTML = bar;
   var sb = $('#save-btn'); if (sb) sb.onclick = function () { if (S.dirty) saveDay(); else toast('הכל כבר שמור'); };
   var mb = $('#msg-btn'); if (mb) mb.onclick = openMessage;
+  var ub = $('#undo-btn'); if (ub) ub.onclick = function () {
+    if (!confirm('לבטל את השינויים שלא נשמרו ולחזור למה ששמור?')) return;
+    dropDraft(); loadDraft(); render(); toast('השינויים בוטלו');
+  };
 }
 
 function bindDate() {
   function go(d) {
-    if (S.dirty && !confirm('יש שינויים שלא נשמרו. לעבור יום בכל זאת?')) { render(); return; }
-    S.date = d; loadDraft(); render();
+    keepDraft(); S.date = d; loadDraft(); render();
   }
   $('#d-prev').onclick = function () { var d = addDays(S.date, -1); if (parseYmd(d).getDay() === 6) d = addDays(d, -1); go(d); };
   $('#d-next').onclick = function () { var d = addDays(S.date, 1); if (parseYmd(d).getDay() === 6) d = addDays(d, 1); go(d); };
@@ -660,8 +691,9 @@ function toggleAbsent(id) {
   clearAssignmentsOf(id);
   autoFill(); S.dirty = true;
 }
-function addOutside(n, from, to) {
+function addOutside(n, from, to, forId) {
   n = norm(n); if (!n) return;
+  if (forId) S.draft.outFor[n] = forId; else delete S.draft.outFor[n];
   if (from && to) S.draft.outHours[n] = [Math.min(from, to), Math.max(from, to)]; else delete S.draft.outHours[n];
   if (S.draft.outside.indexOf(n) < 0) S.draft.outside.push(n);
   if (S.store.outsiders.indexOf(n) < 0) { S.store.outsiders.push(n); persist(); }
@@ -670,7 +702,7 @@ function addOutside(n, from, to) {
 }
 function removeOutside(n) {
   S.draft.outside = S.draft.outside.filter(function (x) { return x !== n; });
-  delete S.draft.outHours[n];
+  delete S.draft.outHours[n]; delete S.draft.outFor[n];
   Object.keys(S.draft.assign).forEach(function (k) { var a = S.draft.assign[k]; if (a.kind === 'outside' && a.sub === n) delete S.draft.assign[k]; });
   autoFill(); S.dirty = true;
 }
@@ -731,13 +763,15 @@ function openOutsideSheet(editName) {
   var L = letterOf(S.date), mx = MAX_H[L] || 6;
   var prev = S.store.outsiders.filter(function (n) { return S.draft.outside.indexOf(n) < 0; });
   var oh = editName ? S.draft.outHours[editName] : null;
-  var f0 = oh ? oh[0] : 1, t0 = oh ? oh[1] : mx;
+  var f0 = oh ? oh[0] : 1, t0 = oh ? oh[1] : mx, for0 = editName ? (S.draft.outFor[editName] || '') : (S.draft.absent.length === 1 ? S.draft.absent[0] : '');
+  var forOpts = '<option value="">לא במקום מורה מסוימת</option>' + awayIds().map(function (id) { return '<option value="' + esc(id) + '"' + (id === for0 ? ' selected' : '') + '>' + esc(nameOf(id)) + '</option>'; }).join('');
   function opts(sel) { var o = ''; for (var k = 1; k <= mx; k++) o += '<option value="' + k + '"' + (k === sel ? ' selected' : '') + '>' + k + '</option>'; return o; }
   openSheet(editName ? 'שעות של ' + editName : 'ממלאת מקום מבחוץ', 'היא תשובץ ראשונה, רק בשעות שבהן היא נמצאת. אפשר לשנות כל שעה בנפרד.',
     '<form id="of" style="margin:0 6px 10px">' +
     '<input id="on" class="field" placeholder="שם מלא" autocomplete="off" style="width:100%;margin-bottom:10px" value="' + esc(editName || '') + '"' + (editName ? ' readonly' : '') + '>' +
     '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:600">מגיעה משעה <select id="of1" class="field" style="width:76px">' + opts(f0) + '</select> עד שעה <select id="of2" class="field" style="width:76px">' + opts(t0) + '</select></div>' +
     '<div id="ocnt" class="sheet-sub" style="padding:8px 0 0"></div>' +
+    '<div style="font-weight:600;margin-top:10px">במקום מי היא מגיעה?</div><select id="ofor" class="select" style="margin:6px 0 0">' + forOpts + '</select>' +
     '<button class="btn primary" type="submit" style="width:100%;margin-top:10px">' + (editName ? 'עדכון' : 'הוספה') + '</button></form>' +
     '<div class="err" id="oerr" style="margin:0 8px"></div>' +
     (!editName && prev.length ? '<div class="group-label">הגיעו בעבר (לוחצים כדי למלא את השם)</div>' + prev.map(function (n) {
@@ -750,7 +784,7 @@ function openOutsideSheet(editName) {
         e.preventDefault();
         var v = norm($('#on', root).value);
         if (!v) { $('#oerr', root).textContent = 'צריך לכתוב שם'; return; }
-        addOutside(v, +$('#of1', root).value, +$('#of2', root).value); closeSheet();
+        addOutside(v, +$('#of1', root).value, +$('#of2', root).value, $('#ofor', root).value); closeSheet();
       };
       $('#on', root).oninput = function () { $('#oerr', root).textContent = ''; };
       $$('[data-o]', root).forEach(function (b) { b.onclick = function () { $('#on', root).value = b.getAttribute('data-o'); $('#oerr', root).textContent = ''; }; });
@@ -764,7 +798,8 @@ function reassign() {
   slotsFor().forEach(function (sl) { valid[sl.key] = sl; });
   Object.keys(S.draft.assign).forEach(function (k) {
     var a = S.draft.assign[k], h = +k.split('|')[0];
-    if (!valid[k] || awayAt(a.sub, h) || (a.via && awayAt(a.via, h))) delete S.draft.assign[k];
+    var manual = /בחירה ידנית/.test(a.source || '');
+    if (!valid[k] || awayAt(a.sub, h) || (a.via && awayAt(a.via, h)) || (!manual && (isEscort(a.sub) || (a.via && isEscort(a.via))))) delete S.draft.assign[k];
   });
   autoFill(); S.dirty = true;
 }
@@ -846,14 +881,16 @@ function openPicker(slot) {
     else { meta.push(x.source); if (x.kind === 'teacher' && x.own) meta.push(g(x.sub, 'הכיתה שלה', 'הכיתה שלו')); else if (x.kind === 'teacher' && x.knows) meta.push(g(x.sub, 'מכירה את הכיתה', 'מכיר את הכיתה')); }
     if ((x.kind === 'teacher' || x.kind === 'swap')) meta.push('השבוע: ' + x.week);
     if (off) meta = [x.reason];
-    return '<button class="opt' + (on ? ' sel' : '') + (off ? ' off' : '') + '"' + (off ? ' disabled' : ' data-i="' + i + '"') + '>' +
+    return '<button class="opt' + (on ? ' sel' : '') + (off ? ' off' : '') + '"' + (off ? ' data-b="' + i + '"' : ' data-i="' + i + '"') + '>' +
       (off ? '' : '<span class="rank' + (i === 0 ? ' best' : '') + '">' + (i + 1) + '</span>') +
       '<span class="o-main"><div class="o-name">' + esc(x.label) + (i === 0 && !off ? '<span class="tag good">מומלצת</span>' : '') + '</div><div class="o-meta">' + esc(meta.join(' · ')) + '</div></span>' +
       (off ? '' : '<span class="check">' + ic('check') + '</span>') + '</button>';
   }
   var body = c.ok.length ? c.ok.map(function (x, i) { return row(x, i, false); }).join('') :
     '<div class="empty" style="padding:8px 10px">אין מחליפה פנויה לפי הכללים בשעה הזו.</div>';
-  if (c.blocked.length) body += '<div class="group-label">לא זמינות</div>' + c.blocked.map(function (x) { return row(x, 0, true); }).join('');
+  if (c.blocked.length) body += '<div class="group-label">לא זמינות לפי הכללים (אפשר לבחור בכל זאת)</div>' + c.blocked.map(function (x, i) { return row(x, i, true); }).join('');
+  var allNames = S.T.filter(function (x) { return !x.external; }).map(function (x) { return '<option value="' + esc(x.label) + '">'; }).join('');
+  body += '<div class="group-label">שיבוץ משלך</div><form id="mf" style="display:flex;gap:8px;margin:0 6px 6px"><input id="mn" class="field" list="mlist" placeholder="כל מורה או שם אחר" autocomplete="off" style="flex:1"><datalist id="mlist">' + allNames + '</datalist><button class="btn primary small" type="submit">שיבוץ</button></form>';
   openSheet('שעה ' + slot.h + ' · כיתה ' + slot.cls,
     'במקום ' + esc(t ? t.label : slot.absent) + (slot.trip ? ' (מלווה את ' + esc(slot.trip) + ')' : '') + (slot.robot ? ' · מול רובוטיקה' : ''),
     body, cur ? '<button class="btn ghost" id="clear">ניקוי השיבוץ</button>' : '',
@@ -864,6 +901,19 @@ function openPicker(slot) {
           S.dirty = true; closeSheet();
         };
       });
+      $$('[data-b]', root).forEach(function (b) {
+        b.onclick = function () {
+          var x = pickOf(c.blocked[+b.getAttribute('data-b')]); x.source = (x.source || '') + ' · בחירה ידנית';
+          S.draft.assign[slot.key] = x; S.dirty = true; closeSheet();
+        };
+      });
+      $('#mf', root).onsubmit = function (e) {
+        e.preventDefault();
+        var v = norm($('#mn', root).value); if (!v) return;
+        var t2 = S.T.filter(function (x) { return x.label === v || x.id === v || x.name === v; })[0];
+        S.draft.assign[slot.key] = t2 ? { sub: t2.id, kind: 'teacher', source: 'בחירה ידנית' } : { sub: v, kind: 'custom', source: 'בחירה ידנית' };
+        S.dirty = true; closeSheet();
+      };
       var cl = $('#clear', root); if (cl) cl.onclick = function () { delete S.draft.assign[slot.key]; S.dirty = true; closeSheet(); };
     });
 }
@@ -945,7 +995,7 @@ function renderLog() {
   $('#m-next').onclick = function () { shift(1); };
   $$('[data-date]').forEach(function (b) {
     b.onclick = function () {
-      if (S.dirty && !confirm('יש שינויים שלא נשמרו. לעבור בכל זאת?')) return;
+      keepDraft();
       S.date = b.getAttribute('data-date'); loadDraft(); S.tab = 'today'; renderShell(); render(); window.scrollTo(0, 0);
     };
   });
@@ -960,7 +1010,7 @@ function downloadFile(name, text, type) {
 }
 
 function exportCsv(mo) {
-  var kinds = { teacher: 'מורה', swap: 'החלפת כיתות', aide: 'סייעת', outside: 'מבחוץ' };
+  var kinds = { teacher: 'מורה', swap: 'החלפת כיתות', aide: 'סייעת', outside: 'מבחוץ', custom: 'ידני' };
   var rows = [['תאריך', 'יום', 'שעה', 'כיתה', 'מורה חסרה', 'מחליפה', 'סוג', 'מאיזו שעה', 'הערה']];
   allSubs().filter(function (r) { return r.date.slice(0, 7) === mo; }).sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : a.hour - b.hour; })
     .forEach(function (r) {
