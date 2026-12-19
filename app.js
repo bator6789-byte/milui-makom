@@ -79,7 +79,7 @@ var S = {
   code: '', base: null, store: null,
   T: [], byId: {}, sched: {}, aides: [], knows: {}, classes: [], rawRows: [], rawHeaders: [],
   date: todayStr(), month: todayStr().slice(0, 7), tab: 'home', syncing: false,
-  draft: { absent: [], outside: [], outHours: {}, assign: {} }, dirty: false,
+  draft: { absent: [], absHours: {}, trips: [], outside: [], outHours: {}, assign: {} }, dirty: false,
   schedMode: 'teacher', schedPick: ''
 };
 
@@ -193,21 +193,37 @@ function loadDraft() {
   (day.subs || []).forEach(function (r) {
     if (r.sub) assign[r.hour + '|' + r.absent] = { sub: r.sub, kind: r.kind, source: r.source, via: r.via, viaCls: r.viaCls };
   });
-  S.draft = { absent: (day.absent || []).slice(), outside: (day.outside || []).slice(), outHours: clone(day.outHours || {}), assign: assign };
+  S.draft = { absent: (day.absent || []).slice(), absHours: clone(day.absHours || {}), trips: clone(day.trips || []), outside: (day.outside || []).slice(), outHours: clone(day.outHours || {}), assign: assign };
   S.dirty = false;
 }
 
 /* ---------- כללי השיבוץ ---------- */
+/* מי לא נמצאת בבית הספר בשעה מסוימת */
+function inRange(r, h) { return !r || (h >= r[0] && h <= r[1]); }
+function absentAt(id, h) { return S.draft.absent.indexOf(id) >= 0 && inRange(S.draft.absHours[id], h); }
+function tripOf(cls, h) { return S.draft.trips.filter(function (t) { return t.cls === cls && inRange([t.from, t.to], h); })[0] || null; }
+function escortTrip(id, h) { return S.draft.trips.filter(function (t) { return (t.with || []).indexOf(id) >= 0 && inRange([t.from, t.to], h); })[0] || null; }
+function awayAt(id, h) { return absentAt(id, h) || !!escortTrip(id, h); }
+function awayIds() {
+  var ids = S.draft.absent.slice();
+  S.draft.trips.forEach(function (t) { (t.with || []).forEach(function (id) { if (ids.indexOf(id) < 0) ids.push(id); }); });
+  return ids;
+}
+function hoursTxt(r) { return r ? (r[0] === r[1] ? 'שעה ' + r[0] : 'שעות ' + r[0] + '–' + r[1]) : 'כל היום'; }
+
 function slotsFor() {
   var L = letterOf(S.date); if (!L || !S.sched[L]) return [];
   var out = [];
-  S.draft.absent.forEach(function (id) {
+  awayIds().forEach(function (id) {
     var t = S.byId[id]; if (!t) return;
     for (var h = 1; h <= MAX_H[L]; h++) {
+      if (!awayAt(id, h)) continue;
       var row = S.sched[L][h - 1]; if (!row) continue;
       var cell = row[t.i], k = clsOf(cell);
       if (!k) continue; /* כל מה שאינו לימוד בכיתה לא צריך מילוי מקום */
-      out.push({ key: h + '|' + id, h: h, cls: k, absent: id, robot: isRobot(cell) });
+      if (tripOf(k, h)) continue; /* הכיתה עצמה בחוץ */
+      var tr = absentAt(id, h) ? null : escortTrip(id, h);
+      out.push({ key: h + '|' + id, h: h, cls: k, absent: id, robot: isRobot(cell), trip: tr ? tr.cls : '' });
     }
   });
   return out.sort(function (a, b) { return a.h - b.h || a.cls.localeCompare(b.cls, 'he'); });
@@ -238,7 +254,6 @@ function candidates(slot) {
     if (who) used[who] = true;
     if (+k.split('|')[0] === slot.h) { hourBusy[a.sub] = true; if (a.via) hourBusy[a.via] = true; }
   });
-  var absent = S.draft.absent;
 
   /* ממלאות מקום מבחוץ: קודם כל */
   S.draft.outside.forEach(function (n) {
@@ -249,21 +264,22 @@ function candidates(slot) {
   });
 
   S.T.forEach(function (t) {
-    if (t.external || absent.indexOf(t.id) >= 0) return;
-    var info = srcInfo(row[t.i]); if (!info) return;
+    if (t.external || awayAt(t.id, slot.h)) return;
+    var tk = clsOf(row[t.i]), info = tk && tripOf(tk, slot.h) ? { tier: 0, label: 'הכיתה ' + tk + ' ביציאה' } : srcInfo(row[t.i]);
+    if (!info) return;
     if (info.ownOnly && t.home !== slot.cls) return;
     var w = tl.week[t.id] || 0, m = tl.month[t.id] || 0, bal = w * 4 + m * 0.5;
     var why = used[t.id] ? g(t.id, 'כבר מחליפה היום', 'כבר מחליף היום') : w >= WEEK_LIMIT ? g(t.id, 'כבר החליפה פעמיים השבוע', 'כבר החליף פעמיים השבוע') : '';
 
     /* המחנכת נכנסת לכיתה שלה, והמורה המקצועית שבכיתה עוברת למילוי המקום */
-    if (t.home && t.home !== slot.cls) {
+    if (t.home && t.home !== slot.cls && !tripOf(t.home, slot.h)) {
       S.T.forEach(function (p) {
-        if (p.id === t.id || p.external || absent.indexOf(p.id) >= 0 || p.home === t.home) return;
+        if (p.id === t.id || p.external || awayAt(p.id, slot.h) || p.home === t.home) return;
         var pc = row[p.i];
         if (clsOf(pc) !== t.home || isRobot(pc) || hourBusy[p.id]) return;
         var pk = !!S.knows[p.id][slot.cls];
         var c = { id: 'swap:' + t.id + '>' + p.id, sub: p.id, via: t.id, viaCls: t.home, kind: 'swap', source: info.label,
-          label: (S.byId[p.id].label) + ' ← ' + t.name + (t.male ? ' בכיתתו' : ' בכיתתה'), knows: pk, week: w, month: m,
+          label: S.byId[p.id].name + g(p.id, ' עוברת ל', ' עובר ל') + slot.cls + ', ' + t.name + g(t.id, ' נשארת בכיתתה ', ' נשאר בכיתתו ') + t.home, knows: pk, week: w, month: m,
           score: 50 + info.tier * 10 + (pk ? 0 : 20) + bal };
         if (why) { c.reason = why; blocked.push(c); } else ok.push(c);
       });
@@ -318,7 +334,10 @@ function subNote(a) {
 
 function buildMessage() {
   var slots = slotsFor(), out = [];
-  S.draft.absent.forEach(function (id) {
+  S.draft.trips.forEach(function (tr) {
+    out.push('🚌 *' + tr.cls + ' ביציאה*, ' + hoursTxt([tr.from, tr.to]) + ((tr.with || []).length ? ', מלוות: ' + tr.with.map(msgOf).join(', ') : ''));
+  });
+  awayIds().forEach(function (id) {
     var t = S.byId[id]; if (!t) return;
     var mine = slots.filter(function (s) { return s.absent === id; });
     if (!mine.length) return;
@@ -342,13 +361,13 @@ function buildMessage() {
 function saveDay() {
   var slots = slotsFor();
   var day = {
-    absent: S.draft.absent.slice(), outside: S.draft.outside.slice(), outHours: clone(S.draft.outHours), updatedAt: Date.now(),
+    absent: S.draft.absent.slice(), absHours: clone(S.draft.absHours), trips: clone(S.draft.trips), outside: S.draft.outside.slice(), outHours: clone(S.draft.outHours), updatedAt: Date.now(),
     subs: slots.map(function (s) {
       var a = S.draft.assign[s.key] || {};
       return { hour: s.h, cls: s.cls, absent: s.absent, sub: a.sub || '', kind: a.kind || '', source: a.source || '', via: a.via || '', viaCls: a.viaCls || '' };
     })
   };
-  if (!day.absent.length && !day.outside.length) {
+  if (!day.absent.length && !day.outside.length && !day.trips.length) {
     if (S.store.days[S.date]) S.store.days[S.date] = { deleted: true, updatedAt: Date.now() };
   } else S.store.days[S.date] = day;
   persist(); S.dirty = false; render(); toast('נשמר ביומן');
@@ -533,12 +552,24 @@ function renderToday() {
   h += '<section class="card rose-head"><div class="sec-head"><h2>מי חסרה</h2><button class="link-btn" id="add-abs">' + ic('plus') + 'הוספה</button></div>';
   if (!S.draft.absent.length) h += '<div class="empty">אין היעדרויות. כשמישהי חסרה, לוחצים על "הוספה".</div>';
   else h += '<div class="pills">' + S.draft.absent.map(function (id) {
-    return '<span class="pill">' + esc(nameOf(id)) + '<button class="x" data-rm="' + esc(id) + '" aria-label="הסרה">' + ic('x') + '</button></span>';
+    return '<span class="pill"><span data-eh="' + esc(id) + '" style="cursor:pointer">' + esc(nameOf(id)) + ' · ' + hoursTxt(S.draft.absHours[id]) + '</span><button class="x" data-rm="' + esc(id) + '" aria-label="הסרה">' + ic('x') + '</button></span>';
   }).join('') + '</div>';
+  if (S.draft.absent.length) h += '<div class="empty" style="font-size:13.5px;margin-top:8px">לחיצה על השם קובעת באילו שעות היא חסרה.</div>';
+  h += '</section>';
+
+  h += '<section class="card"><div class="sec-head"><h2>יציאות מבית הספר</h2><button class="link-btn" id="add-trip">' + ic('plus') + 'הוספה</button></div>';
+  if (!S.draft.trips.length) h += '<div class="empty">כשכיתה יוצאת לפעילות, רושמים כאן את הכיתה, השעות והמלוות.</div>';
+  S.draft.trips.forEach(function (tr, ti) {
+    var free = tripFree(tr);
+    h += '<div class="trip"><div class="trip-top"><button class="trip-name" data-et="' + ti + '"><span class="cls">' + esc(tr.cls) + '</span><span><b>' + hoursTxt([tr.from, tr.to]) + '</b><span>' +
+      ((tr.with || []).length ? 'מלוות: ' + esc(tr.with.map(function (x) { return S.byId[x] ? S.byId[x].name : x; }).join(', ')) : 'בלי מלוות מהצוות') + '</span></span></button>' +
+      '<button class="icon-btn" data-rt="' + ti + '" aria-label="מחיקת היציאה">' + ic('x') + '</button></div>' +
+      (free.length ? '<div class="trip-free"><b>מתפנות בזמן היציאה:</b> ' + esc(free.join(' · ')) + '</div>' : '') + '</div>';
+  });
   h += '</section>';
 
   var slots = slotsFor();
-  if (S.draft.absent.length) {
+  if (S.draft.absent.length || S.draft.trips.length) {
     h += '<section class="card sand-head"><div class="sec-head"><h2>ממלאת מקום מבחוץ</h2><button class="link-btn" id="add-out">' + ic('plus') + 'הוספה</button></div>';
     if (!S.draft.outside.length) h += '<div class="empty">אם הגיעה ממלאת מקום מבחוץ, מוסיפים אותה כאן והיא תשובץ ראשונה.</div>';
     else {
@@ -554,7 +585,7 @@ function renderToday() {
     var done = slots.filter(function (s) { return S.draft.assign[s.key]; }).length;
     h += '<section><div class="sec-head" style="padding:0 4px"><h2>שיעורים לכיסוי</h2>' +
       (slots.length ? '<span class="meta">' + done + ' מתוך ' + slots.length + ' שובצו</span>' : '') + '</div>';
-    if (!slots.length) h += '<div class="card"><div class="empty">למורות שנבחרו אין שיעורים בכיתה ביום הזה, ולכן לא צריך מילוי מקום.</div></div>';
+    if (!slots.length) h += '<div class="card"><div class="empty">אין שיעורים שצריך לכסות: למורות החסרות ולמלוות אין שיעורים בכיתה בשעות האלה.</div></div>';
     else {
       h += '<div class="progress"><span style="width:' + Math.round(done / slots.length * 100) + '%"></span></div>';
       var byH = {};
@@ -563,7 +594,7 @@ function renderToday() {
         h += '<div class="hour"><div class="hour-label">שעה ' + hr + '</div>';
         byH[hr].forEach(function (s) {
           var a = S.draft.assign[s.key], t = S.byId[s.absent];
-          var meta = 'במקום ' + (t ? t.name : s.absent) + (s.robot ? ' · מול רובוטיקה' : '');
+          var meta = 'במקום ' + (t ? t.name : s.absent) + (s.trip ? g(s.absent, ' (מלווה את ', ' (מלווה את ') + s.trip + ')' : '') + (s.robot ? ' · מול רובוטיקה' : '');
           if (a) meta += ' · ' + subNote(a);
           h += '<button class="slot' + (a ? '' : ' open') + '" data-slot="' + esc(s.key) + '">' +
             '<span class="cls">' + esc(s.cls) + '</span><span class="slot-main"><span class="sub-name">' +
@@ -579,6 +610,10 @@ function renderToday() {
   $('#view').innerHTML = h;
   bindDate();
   $('#add-abs').onclick = openAbsentSheet;
+  $('#add-trip').onclick = function () { openTripSheet(-1); };
+  $$('[data-et]').forEach(function (b) { b.onclick = function () { openTripSheet(+b.getAttribute('data-et')); }; });
+  $$('[data-rt]').forEach(function (b) { b.onclick = function () { var tr = S.draft.trips[+b.getAttribute('data-rt')]; if (confirm('למחוק את היציאה של ' + tr.cls + '?')) { S.draft.trips.splice(+b.getAttribute('data-rt'), 1); reassign(); render(); } }; });
+  $$('[data-eh]').forEach(function (b) { b.onclick = function () { openHoursSheet(b.getAttribute('data-eh')); }; });
   var ao = $('#add-out'); if (ao) ao.onclick = function () { openOutsideSheet(); };
   $$('[data-rm]').forEach(function (b) { b.onclick = function () { toggleAbsent(b.getAttribute('data-rm')); render(); }; });
   $$('[data-eo]').forEach(function (b) { b.onclick = function () { openOutsideSheet(b.getAttribute('data-eo')); }; });
@@ -616,7 +651,7 @@ function clearAssignmentsOf(id) {
 }
 function toggleAbsent(id) {
   var i = S.draft.absent.indexOf(id);
-  if (i >= 0) S.draft.absent.splice(i, 1); else S.draft.absent.push(id);
+  if (i >= 0) { S.draft.absent.splice(i, 1); delete S.draft.absHours[id]; } else S.draft.absent.push(id);
   clearAssignmentsOf(id);
   autoFill(); S.dirty = true;
 }
@@ -718,6 +753,85 @@ function openOutsideSheet(editName) {
     });
 }
 
+/* אחרי שינוי שעות או יציאה: משבצים מחדש את מה שכבר לא מתאים */
+function reassign() {
+  var valid = {};
+  slotsFor().forEach(function (sl) { valid[sl.key] = sl; });
+  Object.keys(S.draft.assign).forEach(function (k) {
+    var a = S.draft.assign[k], h = +k.split('|')[0];
+    if (!valid[k] || awayAt(a.sub, h) || (a.via && awayAt(a.via, h))) delete S.draft.assign[k];
+  });
+  autoFill(); S.dirty = true;
+}
+function hourOpts(sel, mx) { var o = ''; for (var k = 1; k <= mx; k++) o += '<option value="' + k + '"' + (k === sel ? ' selected' : '') + '>' + k + '</option>'; return o; }
+/* מי מלמדת בכיתה בזמן היציאה ומתפנה */
+function tripFree(tr) {
+  var L = letterOf(S.date), out = [];
+  for (var h = tr.from; h <= tr.to; h++) {
+    var row = (S.sched[L] || [])[h - 1]; if (!row) continue;
+    var names = S.T.filter(function (t) { return !t.external && clsOf(row[t.i]) === tr.cls && (tr.with || []).indexOf(t.id) < 0 && !absentAt(t.id, h); }).map(function (t) { return t.name; });
+    if (names.length) out.push('שעה ' + h + ': ' + names.join(', '));
+  }
+  return out;
+}
+
+function openHoursSheet(id) {
+  var L = letterOf(S.date), mx = MAX_H[L] || 6, t = S.byId[id], r = S.draft.absHours[id];
+  openSheet('באילו שעות ' + (t ? t.name : id) + g(id, ' חסרה?', ' חסר?'), 'רק לשעות האלה המערכת תציע מילוי מקום.',
+    '<div style="margin:0 6px 10px"><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:600">משעה <select id="h1" class="field" style="width:76px">' + hourOpts(r ? r[0] : 1, mx) + '</select> עד שעה <select id="h2" class="field" style="width:76px">' + hourOpts(r ? r[1] : mx, mx) + '</select></div>' +
+    '<button class="btn primary" id="hs" style="width:100%;margin-top:14px">שמירת השעות</button><button class="btn ghost" id="ha" style="width:100%;margin-top:10px">כל היום</button></div>',
+    '', function (root) {
+      $('#hs', root).onclick = function () {
+        var a = +$('#h1', root).value, b = +$('#h2', root).value;
+        var rr = [Math.min(a, b), Math.max(a, b)];
+        if (rr[0] === 1 && rr[1] === mx) delete S.draft.absHours[id]; else S.draft.absHours[id] = rr;
+        reassign(); closeSheet();
+      };
+      $('#ha', root).onclick = function () { delete S.draft.absHours[id]; reassign(); closeSheet(); };
+    });
+}
+
+function openTripSheet(ti) {
+  var L = letterOf(S.date), mx = MAX_H[L] || 6, rows = S.sched[L] || [];
+  var tr = ti >= 0 ? clone(S.draft.trips[ti]) : { cls: '', from: 1, to: mx, with: [] };
+  var working = S.T.filter(function (t) {
+    if (t.external) return false;
+    for (var h = 0; h < mx; h++) if (rows[h] && rows[h][t.i]) return true;
+    return false;
+  });
+  var clsOpts = '<option value="">בחירת כיתה</option>' + S.classes.map(function (c) { return '<option' + (c === tr.cls ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('');
+  function list(q) {
+    q = norm(q);
+    return working.filter(function (t) { return !q || t.label.indexOf(q) >= 0; }).map(function (t) {
+      var on = tr.with.indexOf(t.id) >= 0;
+      return '<button class="opt' + (on ? ' sel' : '') + '" data-w="' + esc(t.id) + '"><span class="o-main"><div class="o-name">' + esc(t.label) + '</div></span><span class="check">' + ic('check') + '</span></button>';
+    }).join('');
+  }
+  openSheet(ti >= 0 ? 'עריכת יציאה' : 'כיתה יוצאת מבית הספר', 'המלוות יקבלו מילוי מקום בשאר הכיתות שלהן, ומורות הכיתה היוצאת יתפנו למילוי מקום.',
+    '<div style="margin:0 6px 6px"><select id="tc" class="select">' + clsOpts + '</select>' +
+    '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:600">משעה <select id="t1" class="field" style="width:76px">' + hourOpts(tr.from, mx) + '</select> עד שעה <select id="t2" class="field" style="width:76px">' + hourOpts(tr.to, mx) + '</select></div>' +
+    '<div class="err" id="terr" style="margin-top:6px"></div></div>' +
+    '<div class="group-label">מי מלווה? (אפשר לבחור כמה)</div><label class="search">' + ic('search') + '<input id="tq" type="search" placeholder="חיפוש לפי שם" autocomplete="off"></label><div id="tw">' + list('') + '</div>',
+    '<button class="btn primary" id="tsave">שמירה</button>',
+    function (root) {
+      function bind() {
+        $$('[data-w]', root).forEach(function (b) {
+          b.onclick = function () { var id = b.getAttribute('data-w'), i = tr.with.indexOf(id); if (i >= 0) tr.with.splice(i, 1); else tr.with.push(id); b.classList.toggle('sel'); };
+        });
+      }
+      bind();
+      $('#tq', root).oninput = function (e) { $('#tw', root).innerHTML = list(e.target.value); bind(); };
+      $('#tsave', root).onclick = function () {
+        var c = $('#tc', root).value;
+        if (!c) { $('#terr', root).textContent = 'צריך לבחור כיתה'; return; }
+        var a = +$('#t1', root).value, b = +$('#t2', root).value;
+        var item = { cls: c, from: Math.min(a, b), to: Math.max(a, b), with: tr.with.slice() };
+        if (ti >= 0) S.draft.trips[ti] = item; else S.draft.trips.push(item);
+        reassign(); closeSheet();
+      };
+    });
+}
+
 function openPicker(slot) {
   var c = candidates(slot), cur = S.draft.assign[slot.key], t = S.byId[slot.absent];
   function row(x, i, off) {
@@ -736,7 +850,7 @@ function openPicker(slot) {
     '<div class="empty" style="padding:8px 10px">אין מחליפה פנויה לפי הכללים בשעה הזו.</div>';
   if (c.blocked.length) body += '<div class="group-label">לא זמינות</div>' + c.blocked.map(function (x) { return row(x, 0, true); }).join('');
   openSheet('שעה ' + slot.h + ' · כיתה ' + slot.cls,
-    'במקום ' + esc(t ? t.label : slot.absent) + (slot.robot ? ' · מול רובוטיקה' : ''),
+    'במקום ' + esc(t ? t.label : slot.absent) + (slot.trip ? ' (מלווה את ' + esc(slot.trip) + ')' : '') + (slot.robot ? ' · מול רובוטיקה' : ''),
     body, cur ? '<button class="btn ghost" id="clear">ניקוי השיבוץ</button>' : '',
     function (root) {
       $$('[data-i]', root).forEach(function (b) {
@@ -812,6 +926,7 @@ function renderLog() {
     var rows = (day.subs || []).slice().sort(function (a, b) { return a.hour - b.hour; });
     h += '<button class="day-card" data-date="' + d + '"><div class="dh"><b>יום ' + (DAY_NAME[letterOf(d)] || '') + ' ' + shortDate(d) + '</b><span>' + rows.length + ' שעות</span></div>' +
       (who.length ? '<div class="who">חסרו: ' + esc(who.join(', ')) + '</div>' : '') +
+      ((day.trips || []).length ? '<div class="who" style="color:var(--teal-text)">יציאות: ' + esc(day.trips.map(function (tr) { return tr.cls + ' ' + hoursTxt([tr.from, tr.to]); }).join(', ')) + '</div>' : '') +
       rows.map(function (r) {
         var t = S.byId[r.absent];
         var s = r.sub ? subLabel(r) + (r.kind === 'swap' ? ' (' + subNote(r) + ')' : '') : 'לא כוסה';

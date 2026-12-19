@@ -255,3 +255,12 @@ label.btn input[type=file]{display:none}
 .foot-note{font-size:13.5px;color:var(--muted);text-align:center;margin:18px 0 6px}
 .row-btns{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
 @media (max-width:380px){.stats{gap:6px}.stat{padding:10px}.stat .n{font-size:21px}.wish{font-size:23px}}
+
+/* trips */
+.trip{border:1px solid var(--line);border-radius:16px;padding:10px 12px;margin-top:10px;background:var(--sage-soft)}
+.trip-top{display:flex;align-items:center;gap:8px}
+.trip-name{flex:1;display:flex;align-items:center;gap:12px;text-align:right}
+.trip-name b{display:block;font-weight:700}
+.trip-name span span{display:block;font-size:13.5px;color:var(--muted)}
+.trip-free{font-size:13.5px;color:var(--teal-text);margin-top:8px;line-height:1.6}
+.trip-free b{font-weight:700}
