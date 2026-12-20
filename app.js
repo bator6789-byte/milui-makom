@@ -142,9 +142,8 @@ function g(id, f, m) { var t = S.byId[id]; return (t ? t.male : isMale(id)) ? m 
 function teachingAt(id, date, h) {
   var t = S.byId[id], L = letterOf(date); if (!t || !L || !S.sched[L] || !h) return false;
   var row = S.sched[L][h - 1]; if (!row) return false;
-  var k = clsOf(row[t.i]); if (!k) return false;
-  var trips = date === S.date ? S.draft.trips : ((S.store.days[date] || {}).trips || []);
-  return !trips.some(function (tr) { return tr.cls === k && h >= tr.from && h <= tr.to; });
+  /* גם מורה שהתפנתה בגלל יציאה של הכיתה שלה לא נספרת: רק שעה בלי הוראה */
+  return !!clsOf(row[t.i]);
 }
 function chargedTo(a, date, h) {
   if (a.kind === 'swap') return a.via;
@@ -1031,7 +1030,7 @@ function renderLog() {
           return '<button class="wk-row" data-date="' + r.date + '"><span>יום ' + (DAY_NAME[letterOf(r.date)] || '') + ' ' + shortDate(r.date) + ' · שעה ' + r.hour + ' · ' + esc(r.cls) + ' <span style="color:var(--faint)">(במקום ' + esc(t ? t.name : r.absent) + ')</span></span><span class="wk-fix">לתיקון ‹</span></button>';
         }).join('') + '</details>';
     }).join('') : '<div class="empty">אף מורה לא החליפה בשבוע הזה.</div>') +
-    '<div class="empty" style="font-size:13px;margin-top:6px">לחיצה על שם מראה מתי היא נכנסה, ולחיצה על שורה פותחת את היום לתיקון. נספרת רק מורה שהייתה בשעה בלי הוראה. מורה שעברה מכיתה לכיתה לא נספרת.</div></section>';
+    '<div class="empty" style="font-size:13px;margin-top:6px">לחיצה על שם מראה מתי היא נכנסה, ולחיצה על שורה פותחת את היום לתיקון. נספרת רק מורה שהייתה בשעה בלי הוראה (פרטני, שהייה וכדומה). מורה שעברה מכיתה לכיתה, או שהתפנתה בגלל יציאה, לא נספרת.</div></section>';
   var names = Object.keys(cnt).sort(function (a, b) { return cnt[b] - cnt[a]; });
   if (names.length) {
     var mx = cnt[names[0]];
@@ -1114,6 +1113,20 @@ function renameTeacher(t, newName) {
   persist(); ingest(); S.schedPick = newName; syncNow(true);
 }
 
+function editCell(L, hr, t, done) {
+  if (!t) return;
+  var cur = ((S.sched[L] || [])[hr - 1] || [])[t.i] || '';
+  openSheet(t.label + ' · יום ' + DAY_NAME[L] + ' שעה ' + hr, 'כיתה (למשל א1), פ, ש, ע, נ"כ, צ"ב, שילוב, תפקיד… משבצת ריקה = לא בבית הספר',
+    '<form id="cf" style="margin:0 6px"><input id="cv" class="field" value="' + esc(cur) + '" autocomplete="off" style="width:100%"></form>' +
+    '<div class="row-btns" style="margin:10px 6px 0;flex-wrap:wrap">' + ['פ', 'ש', 'תפקיד', 'שילוב', ''].map(function (q) { return '<button class="btn small" type="button" data-q="' + q + '">' + (q || 'ריקה') + '</button>'; }).join('') + '</div>',
+    '<button class="btn primary" id="cs">שמירה</button>', function (root) {
+      function go() { setCell(L, hr, t.i, $('#cv', root).value); toast('המערכת עודכנה'); closeSheet(); if (done) done(); }
+      $('#cs', root).onclick = go; $('#cf', root).onsubmit = function (e) { e.preventDefault(); go(); };
+      $$('[data-q]', root).forEach(function (b) { b.onclick = function () { $('#cv', root).value = b.getAttribute('data-q'); go(); }; });
+      setTimeout(function () { $('#cv', root).select(); }, 50);
+    });
+}
+
 function hasEdits() {
   var e = S.store.edits;
   return ['cells', 'headers'].some(function (g) { return Object.keys(e[g]).some(function (k) { return e[g][k] && e[g][k].v != null; }); });
@@ -1124,17 +1137,27 @@ function renderFullSched(h) {
   h += '<div class="seg days">' + LETTERS.map(function (x) { return '<button data-fd="' + x + '"' + (x === L ? ' class="on"' : '') + '>' + DAY_NAME[x] + '</button>'; }).join('') + '</div>';
   var rows = S.sched[L] || [], mx = MAX_H[L];
   var ts = S.T.filter(function (t) { return !t.external && rows.slice(0, mx).some(function (r) { return (r[t.i] || '') !== ''; }); });
+  h += '<div class="search-row">' + ic('search') + '<input type="search" class="field" id="psearch" placeholder="חיפוש לפי שם…" autocomplete="off" value="' + esc(S.schedQ || '') + '"></div>';
   h += '<div class="grid-wrap full"><table class="grid fullg"><thead><tr><th>מורה</th>';
   for (var hr = 1; hr <= mx; hr++) h += '<th>' + hr + '</th>';
   h += '</tr></thead><tbody>' + ts.map(function (t) {
     var r = '<tr><td class="nm">' + esc(t.label) + '</td>';
-    for (var hr = 1; hr <= mx; hr++) { var v = (rows[hr - 1] || [])[t.i] || ''; r += '<td class="' + (clsOf(v) ? (clsOf(v) === t.home ? 'c own' : 'c') : 'f') + '">' + esc(v) + '</td>'; }
+    for (var hr = 1; hr <= mx; hr++) { var v = (rows[hr - 1] || [])[t.i] || ''; r += '<td class="' + (clsOf(v) ? (clsOf(v) === t.home ? 'c own' : 'c') : 'f') + ' editable" data-fc="' + esc(t.id) + '|' + hr + '">' + esc(v) + '</td>'; }
     return r + '</tr>';
   }).join('') + '</tbody></table></div>';
-  h += '<p class="foot-note">יום ' + DAY_NAME[L] + ' · ' + ts.length + ' מורות. אפשר להגדיל באצבעות ולגלול לצדדים. כדי לשנות משבצת עוברים ל"לפי מורה".</p>';
+  h += '<p class="foot-note">יום ' + DAY_NAME[L] + ' · ' + ts.length + ' מורות. אפשר להגדיל באצבעות ולגלול לצדדים. לחיצה על משבצת משנה אותה.</p>';
   $('#view').innerHTML = h;
   $$('[data-mode]').forEach(function (b) { b.onclick = function () { S.schedMode = b.getAttribute('data-mode'); S.schedPick = ''; renderSched(); }; });
   $$('[data-fd]').forEach(function (b) { b.onclick = function () { S.fullDay = b.getAttribute('data-fd'); renderSched(); }; });
+  $$('[data-fc]').forEach(function (td) {
+    td.onclick = function () { var p = td.getAttribute('data-fc').split('|'); editCell(L, +p[1], S.byId[p[0]], function () { renderSched(); }); };
+  });
+  var ps = $('#psearch');
+  ps.oninput = function () {
+    S.schedQ = ps.value; var q = ps.value.trim();
+    $$('.fullg tbody tr').forEach(function (tr) { tr.style.display = !q || tr.firstChild.textContent.indexOf(q) >= 0 ? '' : 'none'; });
+  };
+  if (S.schedQ) ps.oninput();
 }
 
 function renderSched() {
@@ -1144,6 +1167,7 @@ function renderSched() {
   var tm = S.schedMode === 'teacher';
   var h = '<div class="seg"><button data-mode="teacher" class="' + (tm ? 'on' : '') + '">לפי מורה</button><button data-mode="class" class="' + (S.schedMode === 'class' ? 'on' : '') + '">לפי כיתה</button><button data-mode="all" class="' + (S.schedMode === 'all' ? 'on' : '') + '">כל המערכת</button></div>';
   if (S.schedMode === 'all') { renderFullSched(h); return; }
+  if (S.schedMode !== 'class') h += '<div class="search-row">' + ic('search') + '<input type="search" class="field" id="psearch" placeholder="חיפוש לפי שם…" autocomplete="off" value="' + esc(S.schedQ || '') + '"></div>';
   h += '<select class="select" id="pick" aria-label="בחירה">' + list.map(function (x) { return '<option value="' + esc(x[0]) + '"' + (x[0] === S.schedPick ? ' selected' : '') + '>' + esc(x[1]) + '</option>'; }).join('') + '</select>';
   h += '<div class="grid-wrap"><table class="grid"><thead><tr><th></th>' + LETTERS.map(function (L) { return '<th>' + DAY_NAME[L] + '</th>'; }).join('') + '</tr></thead><tbody>';
   for (var hr = 1; hr <= 6; hr++) {
@@ -1169,18 +1193,20 @@ function renderSched() {
     (hasEdits() ? '<div class="row-btns"><button class="link-btn" id="reset-sched">חזרה למערכת המקורית</button></div>' : '') + '</section>';
   $('#view').innerHTML = h;
   $$('[data-mode]').forEach(function (b) { b.onclick = function () { S.schedMode = b.getAttribute('data-mode'); S.schedPick = ''; renderSched(); }; });
-  $('#pick').onchange = function (e) { S.schedPick = e.target.value; renderSched(); };
+  $('#pick').onchange = function (e) { S.schedPick = e.target.value; S.schedQ = ''; renderSched(); };
+  var ps = $('#psearch');
+  if (ps) ps.oninput = function () {
+    var q = ps.value.trim(); S.schedQ = ps.value;
+    if (!q) return;
+    var hit = list.filter(function (x) { return x[1].indexOf(q) === 0; })[0] || list.filter(function (x) { return x[1].indexOf(q) >= 0; })[0];
+    if (!hit || hit[0] === S.schedPick) return;
+    S.schedPick = hit[0]; renderSched();
+    var n = $('#psearch'); n.focus(); n.setSelectionRange(n.value.length, n.value.length);
+  };
   $$('[data-cell]').forEach(function (td) {
     td.onclick = function () {
       var p = td.getAttribute('data-cell').split('|'), t = S.byId[S.schedPick]; if (!t) return;
-      var cur = ((S.sched[p[0]] || [])[p[1] - 1] || [])[t.i] || '';
-      openSheet(t.label + ' · יום ' + DAY_NAME[p[0]] + ' שעה ' + p[1], 'כיתה (למשל א1), פ, ש, ע, נ"כ, צ"ב, שילוב, תפקיד… משבצת ריקה = לא בבית הספר',
-        '<form id="cf" style="margin:0 6px"><input id="cv" class="field" value="' + esc(cur) + '" autocomplete="off" style="width:100%"></form>',
-        '<button class="btn primary" id="cs">שמירה</button>', function (root) {
-          function go() { setCell(p[0], +p[1], t.i, $('#cv', root).value); toast('המערכת עודכנה'); closeSheet(); }
-          $('#cs', root).onclick = go; $('#cf', root).onsubmit = function (e) { e.preventDefault(); go(); };
-          setTimeout(function () { $('#cv', root).select(); }, 50);
-        });
+      editCell(p[0], +p[1], t, function () { renderSched(); });
     };
   });
   var rn = $('#rename'); if (rn) rn.onclick = function () {
