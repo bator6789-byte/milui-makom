@@ -124,7 +124,19 @@ function isMale(n) { n = norm(n); var M = (window.APP_CONFIG && APP_CONFIG.MALE)
 /* לשון נקבה או זכר לפי המורה */
 function g(id, f, m) { var t = S.byId[id]; return (t ? t.male : isMale(id)) ? m : f; }
 
-function chargedTo(a) { return a.kind === 'swap' ? a.via : a.kind === 'teacher' ? a.sub : null; }
+/* נספרת כמילוי מקום רק מי שהייתה בשעה בלי הוראה ונכנסה לכיתה */
+function teachingAt(id, date, h) {
+  var t = S.byId[id], L = letterOf(date); if (!t || !L || !S.sched[L] || !h) return false;
+  var row = S.sched[L][h - 1]; if (!row) return false;
+  var k = clsOf(row[t.i]); if (!k) return false;
+  var trips = date === S.date ? S.draft.trips : ((S.store.days[date] || {}).trips || []);
+  return !trips.some(function (tr) { return tr.cls === k && h >= tr.from && h <= tr.to; });
+}
+function chargedTo(a, date, h) {
+  if (a.kind === 'swap') return a.via;
+  if (a.kind === 'teacher') return teachingAt(a.sub, date || S.date, h) ? null : a.sub;
+  return null;
+}
 
 /* ---------- נתונים ---------- */
 function ingest() {
@@ -249,13 +261,13 @@ function slotsFor() {
 function tallies(excludeKey) {
   var wr = weekRange(S.date), mo = S.date.slice(0, 7), week = {}, month = {};
   allSubs().forEach(function (r) {
-    var who = chargedTo(r);
+    var who = chargedTo(r, r.date, r.hour);
     if (r.date === S.date || !who) return;
     if (r.date >= wr[0] && r.date <= wr[1]) week[who] = (week[who] || 0) + 1;
     if (r.date.slice(0, 7) === mo) month[who] = (month[who] || 0) + 1;
   });
   Object.keys(S.draft.assign).forEach(function (k) {
-    var who = chargedTo(S.draft.assign[k]); if (k === excludeKey || !who) return;
+    var who = chargedTo(S.draft.assign[k], S.date, +k.split('|')[0]); if (k === excludeKey || !who) return;
     week[who] = (week[who] || 0) + 1; month[who] = (month[who] || 0) + 1;
   });
   return { week: week, month: month };
@@ -267,7 +279,7 @@ function candidates(slot) {
   var used = {}, hourBusy = {};
   Object.keys(S.draft.assign).forEach(function (k) {
     if (k === slot.key) return;
-    var a = S.draft.assign[k], who = chargedTo(a);
+    var a = S.draft.assign[k], who = chargedTo(a, S.date, +k.split('|')[0]);
     if (who) used[who] = true;
     if (+k.split('|')[0] === slot.h) { hourBusy[a.sub] = true; if (a.via) hourBusy[a.via] = true; }
   });
@@ -321,6 +333,20 @@ function candidates(slot) {
     var first = ((CFG.AIDES_FIRST) || []).indexOf(a.name) >= 0;
     ok.push({ id: 'aide:' + a.name, sub: a.name, label: a.name + ' · סייעת', kind: 'aide', source: 'נשארת בכיתתה', knows: true, score: first ? -60 : 235 });
   });
+  /* מורה מקצועית בכיתה של סייעת (לא המחנכת) עוברת לכיתה החסרה, והסייעת נשארת לבד */
+  S.aides.forEach(function (a) {
+    if (a.cls === slot.cls || ((CFG.AIDES_ALONE) || []).indexOf(a.name) < 0) return;
+    var av = a.avail[L]; if (!av || (av !== 'all' && !av[slot.h])) return;
+    if (hourBusy[a.name] || tripOf(a.cls, slot.h)) return;
+    S.T.forEach(function (p) {
+      if (p.external || awayAt(p.id, slot.h) || isEscort(p.id) || hourBusy[p.id] || p.home === a.cls) return;
+      var pc = row[p.i];
+      if (clsOf(pc) !== a.cls || isRobot(pc)) return;
+      var pk = !!S.knows[p.id][slot.cls];
+      ok.push({ id: 'aideswap:' + a.name + '>' + p.id, sub: p.id, via: a.name, viaCls: a.cls, kind: 'aideSwap', source: a.name + ' (סייעת) נשארת לבד ב' + a.cls,
+        label: p.name + g(p.id, ' עוברת ל', ' עובר ל') + slot.cls + ', ' + a.name + ' (סייעת) נשארת לבד ב' + a.cls, knows: pk, score: 45 + (pk ? 0 : 10) });
+    });
+  });
   ok.sort(function (a, b) { return a.score - b.score; });
   return { ok: ok, blocked: blocked };
 }
@@ -359,14 +385,23 @@ function subLabel(a) {
 function subNote(a) {
   if (!a) return '';
   if (a.kind === 'swap') { var v = S.byId[a.via]; return (v ? v.name : a.via) + g(a.via, ' נכנסת לכיתתה ', ' נכנס לכיתתו ') + (a.viaCls || ''); }
+  if (a.kind === 'aideSwap') return a.via + ' (סייעת) נשארת לבד ב' + (a.viaCls || '');
   return a.source || '';
 }
 
-function buildMessage() {
-  var slots = slotsFor(), out = [];
-  S.draft.trips.forEach(function (tr) {
-    out.push('🚌 *' + tr.cls + ' ביציאה*, ' + hoursTxt([tr.from, tr.to]) + ((tr.with || []).length ? ', מלוות: ' + tr.with.map(msgOf).join(', ') : ''));
+function tripLine(tr) { return '🚌 *' + tr.cls + ' ביציאה*, ' + hoursTxt([tr.from, tr.to]) + ((tr.with || []).length ? ', מלוות: ' + tr.with.map(msgOf).join(', ') : ''); }
+function buildMessage() { var x = msgSections(); var out = x.trips.concat(x.parts.map(function (p) { return p.text; })); return out.length ? out.join('\n\n') + '\n\nתודה רבה 💛' : ''; }
+/* הודעה נפרדת לכל מורה נעדרת */
+function buildMessages() {
+  var x = msgSections();
+  return x.parts.map(function (p) {
+    var tr = S.draft.trips.filter(function (t) { return (t.with || []).indexOf(p.id) >= 0; });
+    return { id: p.id, text: tr.map(tripLine).concat([p.text]).join('\n\n') + '\n\nתודה רבה 💛' };
   });
+}
+function msgSections() {
+  var slots = slotsFor(), out = [], parts = [];
+  var trips = S.draft.trips.map(tripLine);
   awayIds().forEach(function (id) {
     var t = S.byId[id]; if (!t) return;
     var mine = slots.filter(function (s) { return s.absent === id; });
@@ -378,14 +413,14 @@ function buildMessage() {
         if (a.kind === 'aide') txt = a.sub + ' (סייעת) בכיתתה';
         else if (a.kind === 'outside') txt = a.sub;
         else if (a.kind === 'swap') txt = msgOf(a.sub) + ', ' + msgOf(a.via) + g(a.via, ' בכיתתה', ' בכיתתו');
+        else if (a.kind === 'aideSwap') txt = msgOf(a.sub) + ', ' + a.via + ' (סייעת) לבד ב' + a.viaCls;
         else txt = msgOf(a.sub);
       }
       lines.push(s.h + '. ' + s.cls + '- ' + txt + (s.robot ? ' מול רובוטיקה' : ''));
     });
-    out.push(lines.join('\n'));
+    parts.push({ id: id, text: lines.join('\n') });
   });
-  if (!out.length) return '';
-  return out.join('\n\n') + '\n\nתודה רבה 💛';
+  return { trips: trips, parts: parts };
 }
 
 function saveDay() {
@@ -630,7 +665,7 @@ function renderToday() {
           if (a) meta += ' · ' + subNote(a);
           h += '<button class="slot' + (a ? '' : ' open') + '" data-slot="' + esc(s.key) + '">' +
             '<span class="cls hr"><small>שעה</small>' + s.h + '</span><span class="slot-main"><span class="sub-name">' +
-            (a ? esc(subLabel(a)) + (a.kind === 'swap' ? ' <span class="tag good">החלפת כיתות</span>' : '') : 'לבחור מחליפה') +
+            (a ? esc(subLabel(a)) + (a.kind === 'swap' ? ' <span class="tag good">החלפת כיתות</span>' : a.kind === 'aideSwap' ? ' <span class="tag good">סייעת נשארת</span>' : '') : 'לבחור מחליפה') +
             '</span><span class="slot-meta">' + esc(meta) + '</span></span><span class="chev">' + ic('chevL') + '</span></button>';
         });
         h += '</div>';
@@ -663,7 +698,7 @@ function renderToday() {
   }
   $('#actionbar').innerHTML = bar;
   var sb = $('#save-btn'); if (sb) sb.onclick = function () { if (S.dirty) saveDay(); else toast('הכל כבר שמור'); };
-  var mb = $('#msg-btn'); if (mb) mb.onclick = openMessage;
+  var mb = $('#msg-btn'); if (mb) mb.onclick = function () { openMessage('one'); };
   var ub = $('#undo-btn'); if (ub) ub.onclick = function () {
     if (!confirm('לבטל את השינויים שלא נשמרו ולחזור למה ששמור?')) return;
     dropDraft(); loadDraft(); render(); toast('השינויים בוטלו');
@@ -927,13 +962,20 @@ function copyText(text) {
   });
 }
 
-function openMessage() {
-  openSheet('הודעה לוואטסאפ', 'אפשר לערוך את הנוסח לפני השליחה',
-    '<textarea class="msg-box" id="msg" dir="rtl">' + esc(buildMessage()) + '</textarea>',
-    '<button class="btn" id="copy">' + ic('copy') + 'העתקה</button><button class="btn primary" id="wa">' + ic('chat') + 'שליחה בוואטסאפ</button>',
+function openMessage(mode) {
+  mode = mode === 'split' ? 'split' : 'one';
+  var body = '<div class="seg"><button data-mm="one"' + (mode === 'one' ? ' class="on"' : '') + '>הכל בהודעה אחת</button><button data-mm="split"' + (mode === 'split' ? ' class="on"' : '') + '>הודעה לכל מורה</button></div>';
+  var msgs = mode === 'one' ? [{ id: '', text: buildMessage() }] : buildMessages();
+  body += msgs.map(function (m, i) {
+    return (mode === 'split' ? '<div class="group-label">' + esc(nameOf(m.id)) + '</div>' : '') +
+      '<textarea class="msg-box" id="msg' + i + '" dir="rtl"' + (mode === 'split' ? ' style="min-height:150px"' : '') + '>' + esc(m.text) + '</textarea>' +
+      '<div class="row-btns" style="margin:8px 0 14px"><button class="btn small" data-cp="' + i + '">' + ic('copy') + 'העתקה</button><button class="btn primary small" data-wa="' + i + '">' + ic('chat') + 'שליחה בוואטסאפ</button></div>';
+  }).join('');
+  openSheet('הודעה לוואטסאפ', 'אפשר לערוך את הנוסח לפני השליחה', body, '',
     function (root) {
-      $('#copy', root).onclick = function () { copyText($('#msg', root).value).then(function () { toast('ההודעה הועתקה'); }, function () { toast('לא הצלחתי להעתיק'); }); };
-      $('#wa', root).onclick = function () { window.open('https://wa.me/?text=' + encodeURIComponent($('#msg', root).value), '_blank'); };
+      $$('[data-mm]', root).forEach(function (b) { b.onclick = function () { openMessage(b.getAttribute('data-mm')); }; });
+      $$('[data-cp]', root).forEach(function (b) { b.onclick = function () { copyText($('#msg' + b.getAttribute('data-cp'), root).value).then(function () { toast('ההודעה הועתקה'); }, function () { toast('לא הצלחתי להעתיק'); }); }; });
+      $$('[data-wa]', root).forEach(function (b) { b.onclick = function () { window.open('https://wa.me/?text=' + encodeURIComponent($('#msg' + b.getAttribute('data-wa'), root).value), '_blank'); }; });
     });
 }
 
@@ -953,13 +995,24 @@ function renderLog() {
 
   var cnt = {}, outs = {};
   subs.forEach(function (r) {
-    var who = chargedTo(r); if (who) cnt[who] = (cnt[who] || 0) + 1;
+    var who = chargedTo(r, r.date, r.hour); if (who) cnt[who] = (cnt[who] || 0) + 1;
     if (r.kind === 'outside' && r.sub) { var o = outs[r.sub] = outs[r.sub] || { hours: 0, here: 0, cls: {}, days: {} }; o.hours++; o.cls[r.cls] = true; o.days[r.date] = true; }
   });
   days.forEach(function (d) {
     var oh = S.store.days[d].outHours || {};
     Object.keys(oh).forEach(function (n) { var o = outs[n] = outs[n] || { hours: 0, here: 0, cls: {}, days: {} }; o.here += oh[n][1] - oh[n][0] + 1; o.days[d] = true; });
   });
+  /* כמה פעמים כל מורה החליפה בשבוע */
+  if (!S.logWeek) S.logWeek = weekRange(ymd(new Date()))[0];
+  var wr = weekRange(S.logWeek), wc = {};
+  allSubs().forEach(function (r) { if (r.date < wr[0] || r.date > wr[1]) return; var who = chargedTo(r, r.date, r.hour); if (who) wc[who] = (wc[who] || 0) + 1; });
+  var wn = Object.keys(wc).sort(function (a, b) { return wc[b] - wc[a] || nameOf(a).localeCompare(nameOf(b), 'he'); });
+  h += '<section class="card"><div class="sec-head"><h2>מילוי מקום בשבוע</h2></div>' +
+    '<div class="month-bar" style="margin:0 0 10px"><button class="date-nav" id="w-prev" aria-label="שבוע קודם">' + ic('chevR') + '</button><div class="m" style="font-size:17px">' + shortDate(wr[0]) + ' – ' + shortDate(wr[1]) + '</div><button class="date-nav" id="w-next" aria-label="שבוע הבא">' + ic('chevL') + '</button></div>' +
+    (wn.length ? wn.map(function (n) {
+      return '<div class="log-line" style="justify-content:space-between"><span>' + esc(nameOf(n)) + '</span><span class="tag' + (wc[n] > WEEK_LIMIT ? '' : ' good') + '">' + wc[n] + (wc[n] === 1 ? ' פעם' : ' פעמים') + '</span></div>';
+    }).join('') : '<div class="empty">אף מורה לא החליפה בשבוע הזה.</div>') +
+    '<div class="empty" style="font-size:13px;margin-top:6px">נספרת רק מורה שהייתה בשעה בלי הוראה ונכנסה לכיתה. מורה שעברה מכיתה לכיתה לא נספרת.</div></section>';
   var names = Object.keys(cnt).sort(function (a, b) { return cnt[b] - cnt[a]; });
   if (names.length) {
     var mx = cnt[names[0]];
@@ -984,7 +1037,8 @@ function renderLog() {
       ((day.trips || []).length ? '<div class="who" style="color:var(--teal-text)">יציאות: ' + esc(day.trips.map(function (tr) { return tr.cls + ' ' + hoursTxt([tr.from, tr.to]); }).join(', ')) + '</div>' : '') +
       rows.map(function (r) {
         var t = S.byId[r.absent];
-        var s = r.sub ? subLabel(r) + (r.kind === 'swap' ? ' (' + subNote(r) + ')' : '') : 'לא כוסה';
+        var s = !r.sub ? 'לא כוסה' : r.kind === 'swap' ? (S.byId[r.via] ? S.byId[r.via].name : r.via) + g(r.via, ' נכנסה לכיתתה ', ' נכנס לכיתתו ') + r.viaCls + ' · ' + (S.byId[r.sub] ? S.byId[r.sub].name : r.sub) + g(r.sub, ' עברה לכאן', ' עבר לכאן') + ' (לא נספר)' :
+          r.kind === 'aideSwap' ? (S.byId[r.sub] ? S.byId[r.sub].name : r.sub) + g(r.sub, ' עברה לכיתה', ' עבר לכיתה') + ' (לא נספר), ' + r.via + ' (סייעת) לבד ב' + r.viaCls : subLabel(r);
         return '<div class="log-line' + (r.sub ? '' : ' miss') + '"><span class="h">שעה ' + r.hour + '</span><span>' + esc(r.cls) + ' · ' + esc(s) + ' <span style="color:var(--faint)">(במקום ' + esc(t ? t.name : r.absent) + ')</span></span></div>';
       }).join('') + '</button>';
   });
@@ -992,6 +1046,8 @@ function renderLog() {
   $('#view').innerHTML = h;
   function shift(n) { var d = new Date(y, m - 1 + n, 1); S.month = d.getFullYear() + '-' + pad(d.getMonth() + 1); renderLog(); }
   $('#m-prev').onclick = function () { shift(-1); };
+  $('#w-prev').onclick = function () { S.logWeek = addDays(S.logWeek, -7); renderLog(); };
+  $('#w-next').onclick = function () { S.logWeek = addDays(S.logWeek, 7); renderLog(); };
   $('#m-next').onclick = function () { shift(1); };
   $$('[data-date]').forEach(function (b) {
     b.onclick = function () {
@@ -1010,12 +1066,13 @@ function downloadFile(name, text, type) {
 }
 
 function exportCsv(mo) {
-  var kinds = { teacher: 'מורה', swap: 'החלפת כיתות', aide: 'סייעת', outside: 'מבחוץ', custom: 'ידני' };
-  var rows = [['תאריך', 'יום', 'שעה', 'כיתה', 'מורה חסרה', 'מחליפה', 'סוג', 'מאיזו שעה', 'הערה']];
+  var kinds = { teacher: 'מורה', swap: 'החלפת כיתות', aide: 'סייעת', outside: 'מבחוץ', custom: 'ידני', aideSwap: 'סייעת נשארת לבד' };
+  var rows = [['תאריך', 'יום', 'שעה', 'כיתה', 'מורה חסרה', 'מי נכנסה לכיתה', 'סוג', 'מאיזו שעה', 'הערה', 'נספר כמילוי מקום ל']];
   allSubs().filter(function (r) { return r.date.slice(0, 7) === mo; }).sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : a.hour - b.hour; })
     .forEach(function (r) {
+      var who = chargedTo(r, r.date, r.hour);
       rows.push([r.date.split('-').reverse().join('/'), DAY_NAME[letterOf(r.date)] || '', r.hour, r.cls, r.absent, r.sub || 'לא כוסה', kinds[r.kind] || '', r.source,
-        r.kind === 'swap' ? subNote(r) : '']);
+        r.kind === 'swap' ? subNote(r) : r.kind === 'aideSwap' ? subNote(r) : '', who ? nameOf(who) : '']);
     });
   rows.push([]); rows.push(['היעדרויות']); rows.push(['תאריך', 'יום', 'מורה']);
   liveDays().filter(function (d) { return d.slice(0, 7) === mo; }).sort().forEach(function (d) {
