@@ -8,7 +8,7 @@ window.APP_CONFIG = {
   // סייעות שאפשר להשאיר לבד בכיתה ולהעביר את המורה המקצועית
   AIDES_ALONE: ['תהילה', 'דוריס', 'אפרת'],
   // מורים בלשון זכר (וגם כל מי שמתחיל ב"הרב")
-  MALE: ['מיכאל', 'יהודה', 'איליה', 'הרב סטופל'],
+  MALE: ['מיכאל', 'יהודה', 'איליה', 'איתיאל', 'הרב סטופל'],
   // כתובת הסנכרון (Google Apps Script)
   SYNC_URL: 'https://script.google.com/macros/s/AKfycbztL2iWuur7aXN8oIZrFM07VRwAI37Kd-BkCxEI3ATRdgpdgNx_hz8Wo2qXEqTNBg_GqA/exec'
 };

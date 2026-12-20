@@ -107,6 +107,20 @@ function normalizeStore() {
   if (!S.store.edits.cells) S.store.edits.cells = {};
   if (!S.store.edits.headers) S.store.edits.headers = {};
   delete S.store.schedule;
+  renameIds(S.store.days);
+}
+/* שמות שהשתנו במערכת: מעדכנים גם את ההיסטוריה השמורה */
+var RENAMES = { 'איתיא': 'איתיאל', 'הדסה': 'הדסה אנגלית', 'שרה ו4': 'שרה איילאו ו4' };
+function rn(id) { return Object.prototype.hasOwnProperty.call(RENAMES, id) ? RENAMES[id] : id; }
+function renameIds(days) {
+  Object.keys(days || {}).forEach(function (k) {
+    var d = days[k]; if (!d || d.deleted) return;
+    if (d.absent) d.absent = d.absent.map(rn);
+    if (d.absHours) { var ah = {}; Object.keys(d.absHours).forEach(function (x) { ah[rn(x)] = d.absHours[x]; }); d.absHours = ah; }
+    (d.subs || []).forEach(function (r) { r.absent = rn(r.absent); if (r.kind !== 'outside' && r.kind !== 'custom' && r.kind !== 'aide') r.sub = rn(r.sub); if (r.kind === 'swap') r.via = rn(r.via); });
+    (d.trips || []).forEach(function (t) { t.with = (t.with || []).map(rn); });
+    if (d.outFor) Object.keys(d.outFor).forEach(function (n) { d.outFor[n] = rn(d.outFor[n]); });
+  });
 }
 function liveDays() { return Object.keys(S.store.days).filter(function (d) { return !S.store.days[d].deleted; }); }
 
