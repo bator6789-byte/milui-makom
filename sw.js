@@ -1,5 +1,5 @@
 // שומר את קבצי האתר כדי שייפתח מהר כמו אפליקציה, גם בלי אינטרנט.
-var CACHE = 'mm-v13';
+var CACHE = 'mm-v14';
 var FILES = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'data.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
 
 self.addEventListener('install', function (e) {

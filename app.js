@@ -1018,15 +1018,20 @@ function renderLog() {
   });
   /* כמה פעמים כל מורה החליפה בשבוע */
   if (!S.logWeek) S.logWeek = weekRange(ymd(new Date()))[0];
-  var wr = weekRange(S.logWeek), wc = {};
-  allSubs().forEach(function (r) { if (r.date < wr[0] || r.date > wr[1]) return; var who = chargedTo(r, r.date, r.hour); if (who) wc[who] = (wc[who] || 0) + 1; });
+  var wr = weekRange(S.logWeek), wc = {}, wl = {};
+  allSubs().forEach(function (r) { if (r.date < wr[0] || r.date > wr[1]) return; var who = chargedTo(r, r.date, r.hour); if (who) { wc[who] = (wc[who] || 0) + 1; (wl[who] = wl[who] || []).push(r); } });
   var wn = Object.keys(wc).sort(function (a, b) { return wc[b] - wc[a] || nameOf(a).localeCompare(nameOf(b), 'he'); });
   h += '<section class="card"><div class="sec-head"><h2>מילוי מקום בשבוע</h2></div>' +
     '<div class="month-bar" style="margin:0 0 10px"><button class="date-nav" id="w-prev" aria-label="שבוע קודם">' + ic('chevR') + '</button><div class="m" style="font-size:17px">' + shortDate(wr[0]) + ' – ' + shortDate(wr[1]) + '</div><button class="date-nav" id="w-next" aria-label="שבוע הבא">' + ic('chevL') + '</button></div>' +
     (wn.length ? wn.map(function (n) {
-      return '<div class="log-line" style="justify-content:space-between"><span>' + esc(nameOf(n)) + '</span><span class="tag' + (wc[n] > WEEK_LIMIT ? '' : ' good') + '">' + wc[n] + (wc[n] === 1 ? ' פעם' : ' פעמים') + '</span></div>';
+      var list = wl[n].sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : a.hour - b.hour; });
+      return '<details class="wk"><summary class="log-line" style="justify-content:space-between"><span>' + esc(nameOf(n)) + '</span><span class="tag' + (wc[n] > WEEK_LIMIT ? '' : ' good') + '">' + wc[n] + (wc[n] === 1 ? ' פעם' : ' פעמים') + '</span></summary>' +
+        list.map(function (r) {
+          var t = S.byId[r.absent];
+          return '<button class="wk-row" data-date="' + r.date + '"><span>יום ' + (DAY_NAME[letterOf(r.date)] || '') + ' ' + shortDate(r.date) + ' · שעה ' + r.hour + ' · ' + esc(r.cls) + ' <span style="color:var(--faint)">(במקום ' + esc(t ? t.name : r.absent) + ')</span></span><span class="wk-fix">לתיקון ‹</span></button>';
+        }).join('') + '</details>';
     }).join('') : '<div class="empty">אף מורה לא החליפה בשבוע הזה.</div>') +
-    '<div class="empty" style="font-size:13px;margin-top:6px">נספרת רק מורה שהייתה בשעה בלי הוראה ונכנסה לכיתה. מורה שעברה מכיתה לכיתה לא נספרת.</div></section>';
+    '<div class="empty" style="font-size:13px;margin-top:6px">לחיצה על שם מראה מתי היא נכנסה, ולחיצה על שורה פותחת את היום לתיקון. נספרת רק מורה שהייתה בשעה בלי הוראה. מורה שעברה מכיתה לכיתה לא נספרת.</div></section>';
   var names = Object.keys(cnt).sort(function (a, b) { return cnt[b] - cnt[a]; });
   if (names.length) {
     var mx = cnt[names[0]];
@@ -1113,12 +1118,32 @@ function hasEdits() {
   var e = S.store.edits;
   return ['cells', 'headers'].some(function (g) { return Object.keys(e[g]).some(function (k) { return e[g][k] && e[g][k].v != null; }); });
 }
+/* כל המערכת כדף אחד: לכל יום, כל המורות וכל השעות */
+function renderFullSched(h) {
+  var L = S.fullDay || letterOf(S.date) || 'א'; if (!S.sched[L]) L = 'א';
+  h += '<div class="seg days">' + LETTERS.map(function (x) { return '<button data-fd="' + x + '"' + (x === L ? ' class="on"' : '') + '>' + DAY_NAME[x] + '</button>'; }).join('') + '</div>';
+  var rows = S.sched[L] || [], mx = MAX_H[L];
+  var ts = S.T.filter(function (t) { return !t.external && rows.slice(0, mx).some(function (r) { return (r[t.i] || '') !== ''; }); });
+  h += '<div class="grid-wrap full"><table class="grid fullg"><thead><tr><th>מורה</th>';
+  for (var hr = 1; hr <= mx; hr++) h += '<th>' + hr + '</th>';
+  h += '</tr></thead><tbody>' + ts.map(function (t) {
+    var r = '<tr><td class="nm">' + esc(t.label) + '</td>';
+    for (var hr = 1; hr <= mx; hr++) { var v = (rows[hr - 1] || [])[t.i] || ''; r += '<td class="' + (clsOf(v) ? (clsOf(v) === t.home ? 'c own' : 'c') : 'f') + '">' + esc(v) + '</td>'; }
+    return r + '</tr>';
+  }).join('') + '</tbody></table></div>';
+  h += '<p class="foot-note">יום ' + DAY_NAME[L] + ' · ' + ts.length + ' מורות. אפשר להגדיל באצבעות ולגלול לצדדים. כדי לשנות משבצת עוברים ל"לפי מורה".</p>';
+  $('#view').innerHTML = h;
+  $$('[data-mode]').forEach(function (b) { b.onclick = function () { S.schedMode = b.getAttribute('data-mode'); S.schedPick = ''; renderSched(); }; });
+  $$('[data-fd]').forEach(function (b) { b.onclick = function () { S.fullDay = b.getAttribute('data-fd'); renderSched(); }; });
+}
+
 function renderSched() {
   $('#actionbar').innerHTML = '';
-  var list = S.schedMode === 'teacher' ? S.T.filter(function (t) { return !t.external; }).map(function (t) { return [t.id, t.label]; }) : S.classes.map(function (c) { return [c, 'כיתה ' + c]; });
+  var list = S.schedMode !== 'class' ? S.T.filter(function (t) { return !t.external; }).map(function (t) { return [t.id, t.label]; }) : S.classes.map(function (c) { return [c, 'כיתה ' + c]; });
   if (!S.schedPick || !list.some(function (x) { return x[0] === S.schedPick; })) S.schedPick = list.length ? list[0][0] : '';
   var tm = S.schedMode === 'teacher';
-  var h = '<div class="seg"><button data-mode="teacher" class="' + (tm ? 'on' : '') + '">לפי מורה</button><button data-mode="class" class="' + (!tm ? 'on' : '') + '">לפי כיתה</button></div>';
+  var h = '<div class="seg"><button data-mode="teacher" class="' + (tm ? 'on' : '') + '">לפי מורה</button><button data-mode="class" class="' + (S.schedMode === 'class' ? 'on' : '') + '">לפי כיתה</button><button data-mode="all" class="' + (S.schedMode === 'all' ? 'on' : '') + '">כל המערכת</button></div>';
+  if (S.schedMode === 'all') { renderFullSched(h); return; }
   h += '<select class="select" id="pick" aria-label="בחירה">' + list.map(function (x) { return '<option value="' + esc(x[0]) + '"' + (x[0] === S.schedPick ? ' selected' : '') + '>' + esc(x[1]) + '</option>'; }).join('') + '</select>';
   h += '<div class="grid-wrap"><table class="grid"><thead><tr><th></th>' + LETTERS.map(function (L) { return '<th>' + DAY_NAME[L] + '</th>'; }).join('') + '</tr></thead><tbody>';
   for (var hr = 1; hr <= 6; hr++) {
