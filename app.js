@@ -103,6 +103,7 @@ function normalizeStore() {
   if (!S.store || typeof S.store !== 'object') S.store = {};
   if (!S.store.days) S.store.days = {};
   if (!S.store.outsiders) S.store.outsiders = [];
+  if (!S.store.fixes) S.store.fixes = {};
   if (!S.store.edits) S.store.edits = { cells: {}, headers: {} };
   if (!S.store.edits.cells) S.store.edits.cells = {};
   if (!S.store.edits.headers) S.store.edits.headers = {};
@@ -490,11 +491,11 @@ function updateSync() {
 
 function renderShell() {
   $('#school-name').textContent = CFG.SCHOOL || '';
-  var tabs = [['home', 'בית', 'home'], ['today', 'מילוי מקום', 'cal'], ['log', 'יומן', 'list'], ['sched', 'מערכת', 'grid']];
+  var tabs = [['home', 'בית', 'home'], ['today', 'מילוי מקום', 'cal'], ['log', 'יומן', 'list'], ['sched', 'מערכת', 'grid'], ['fixes', 'תיקונים', 'chat']];
   $('#tabs').innerHTML = '<div class="tabs-inner">' + tabs.map(function (t) {
     return '<button class="tab' + (S.tab === t[0] ? ' on' : '') + '" data-tab="' + t[0] + '"><span class="tab-ic">' + ic(t[2]) + '</span><span>' + t[1] + '</span></button>';
   }).join('') + '</div>';
-  $$('#tabs .tab').forEach(function (b) { b.onclick = function () { goTab(b.getAttribute('data-tab')); }; });
+  $$('#tabs .tab').forEach(function (b) { b.onclick = function () { var n = b.getAttribute('data-tab'); goTab(n); if (n === 'fixes') syncNow(true); }; });
   $('.brand').onclick = function () { goTab('home'); };
   var sb = $('#sync-btn');
   if (sb) { sb.innerHTML = ic('sync'); sb.style.display = CFG.SYNC_URL ? '' : 'none'; sb.onclick = function () { syncNow(false); }; }
@@ -508,7 +509,81 @@ function render() {
   if (S.tab === 'home') renderHome();
   else if (S.tab === 'today') renderToday();
   else if (S.tab === 'log') renderLog();
+  else if (S.tab === 'fixes') renderFixes();
   else renderSched();
+  fixBadge();
+}
+
+/* ---------- תיקונים ---------- */
+var FIX_DRAFT = 'mm-fix-draft';
+var FIX_ST = { open: 'ממתין', ask: 'יש שאלה', done: 'בוצע' };
+function fixAdmin() { return location.hash === '#claude'; }
+function liveFixes() {
+  return Object.keys(S.store.fixes).map(function (k) { return S.store.fixes[k]; }).filter(function (f) { return f && !f.deleted; })
+    .sort(function (a, b) { return a.at - b.at; });
+}
+function saveFix(f) { f.t = Math.max(Date.now(), (f.t || 0) + 1); S.store.fixes[f.id] = f; persist(); render(); syncNow(true); }
+function fixBadge() {
+  var b = $('#tabs [data-tab=fixes]'); if (!b) return;
+  var n = liveFixes().filter(function (f) { return f.st === 'ask'; }).length, el = $('.tab-badge', b);
+  if (el) el.remove();
+  if (n) { el = document.createElement('span'); el.className = 'tab-badge'; el.textContent = n; $('.tab-ic', b).appendChild(el); }
+}
+function fixTime(t) { var d = new Date(t); return d.getDate() + '.' + (d.getMonth() + 1) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()); }
+function fixCard(f) {
+  var adm = fixAdmin(), btn = function (act, txt) { return '<button class="link-btn" data-fx="' + act + '" data-id="' + esc(f.id) + '">' + txt + '</button>'; };
+  var unsent = CFG.SYNC_URL && f.t > (S.store.lastSync || 0);
+  return '<div class="fix st-' + f.st + '" data-fix="' + esc(f.id) + '"><div class="fix-top"><span class="fix-st">' + FIX_ST[f.st] + '</span><span>' + fixTime(f.at) + (unsent ? ' · עוד לא נשלח' : '') + '</span></div>' +
+    '<div class="fix-txt">' + esc(f.text) + '</div>' +
+    (f.msgs || []).map(function (m) { return '<div class="fix-msg ' + (m.who === 'c' ? 'c' : 'u') + '"><b>' + (m.who === 'c' ? 'קלוד' : 'תשובה') + ':</b> ' + esc(m.text) + '</div>'; }).join('') +
+    '<div class="fix-acts">' +
+    (adm ? btn('ask', 'שאלה') + btn('done', 'סימון כבוצע') :
+      f.st === 'ask' ? btn('reply', 'לענות') : f.st === 'done' ? btn('again', 'עדיין לא מסתדר') : (f.msgs || []).length ? '' : btn('edit', 'עריכה')) +
+    (adm ? '' : btn('del', 'מחיקה')) + '</div></div>';
+}
+function renderFixes() {
+  $('#actionbar').innerHTML = '';
+  var old = $('#fix-new'), focus = old && document.activeElement === old, pos = focus ? old.selectionStart : 0;
+  var all = liveFixes(), open = all.filter(function (f) { return f.st !== 'done'; }), done = all.filter(function (f) { return f.st === 'done'; }).reverse();
+  var h = '<section class="card"><div class="sec-head"><h2>מה צריך לתקן?</h2></div>' +
+    '<textarea class="msg-box" id="fix-new" dir="rtl" style="min-height:96px" placeholder="למשל: ביום שני בשעה 3 לוני בפרטני ולא בכיתה">' + esc(localStorage.getItem(FIX_DRAFT) || '') + '</textarea>' +
+    '<div class="row-btns" style="margin-top:8px"><button class="btn primary" id="fix-add">הוספה לרשימה</button></div>' +
+    '<p class="foot-note" style="margin:8px 0 0">כל תיקון בנפרד. אפשר גם להכתיב מהמקלדת. התיקונים לא מתבצעים מיד: כשסיימת לכתוב, עדכני את בת-אור.</p></section>';
+  h += '<div class="group-label">לטיפול' + (open.length ? ' · ' + open.length : '') + '</div>' + (open.map(fixCard).join('') || '<div class="card"><div class="empty">אין תיקונים שמחכים.</div></div>');
+  if (done.length) h += '<details class="fix-done"' + (S.fixDone ? ' open' : '') + '><summary class="group-label">בוצעו · ' + done.length + '</summary>' + done.map(fixCard).join('') + '</details>';
+  $('#view').innerHTML = h;
+  var ta = $('#fix-new');
+  if (focus) { ta.focus(); ta.setSelectionRange(pos, pos); }
+  ta.oninput = function () { localStorage.setItem(FIX_DRAFT, ta.value); };
+  $('#fix-add').onclick = function () {
+    var v = ta.value.trim(); if (!v) { ta.focus(); return; }
+    localStorage.removeItem(FIX_DRAFT); ta.value = '';
+    var now = Date.now();
+    saveFix({ id: now.toString(36) + Math.random().toString(36).slice(2, 6), text: v, at: now, st: 'open', msgs: [] });
+    toast('נוסף לרשימה');
+  };
+  var dt = $('.fix-done'); if (dt) dt.ontoggle = function () { S.fixDone = dt.open; };
+  $$('[data-fx]').forEach(function (b) { b.onclick = function () { fixAct(b.getAttribute('data-fx'), b.getAttribute('data-id')); }; });
+}
+function fixAct(act, id) {
+  var f = S.store.fixes[id]; if (!f) return;
+  if (act === 'del') {
+    if (confirm('למחוק את התיקון הזה מהרשימה?')) saveFix({ id: f.id, at: f.at, t: f.t, deleted: true });
+    return;
+  }
+  var T = { edit: 'עריכת התיקון', reply: 'תשובה', again: 'מה עדיין לא מסתדר?', ask: 'שאלה', done: 'מה בוצע?' };
+  openSheet(T[act], act === 'edit' ? '' : f.text, '<textarea class="msg-box" id="fx-t" dir="rtl" style="min-height:110px">' + (act === 'edit' ? esc(f.text) : '') + '</textarea>',
+    '<button class="btn primary" id="fx-ok">שמירה</button>', function (root) {
+      $('#fx-ok', root).onclick = function () {
+        var v = $('#fx-t', root).value.trim(); if (!v && act !== 'done') return;
+        var n = clone(S.store.fixes[id] || f); n.msgs = n.msgs || [];
+        if (act === 'edit') n.text = v;
+        else if (v) n.msgs.push({ who: act === 'ask' || act === 'done' ? 'c' : 'u', text: v, at: Date.now() });
+        if (act !== 'edit') n.st = act === 'ask' ? 'ask' : act === 'done' ? 'done' : 'open';
+        closeSheet(); saveFix(n); toast('נשמר');
+      };
+      setTimeout(function () { $('#fx-t', root).focus(); }, 50);
+    });
 }
 
 /* ---------- מסך הבית ---------- */
@@ -595,7 +670,9 @@ function syncToken() {
 }
 function newer(a, b) { return (a && a.t || a && a.updatedAt || 0) >= (b && b.t || b && b.updatedAt || 0) ? a : b; }
 function mergeStores(L, R) {
-  var out = { days: {}, outsiders: [], edits: { cells: {}, headers: {} }, lastSync: L.lastSync };
+  var out = { days: {}, outsiders: [], edits: { cells: {}, headers: {} }, fixes: {}, lastSync: L.lastSync };
+  var FA = L.fixes || {}, FB = R.fixes || {};
+  Object.keys(FA).concat(Object.keys(FB)).forEach(function (k) { out.fixes[k] = !FA[k] ? FB[k] : !FB[k] ? FA[k] : newer(FA[k], FB[k]); });
   var keys = {};
   Object.keys(L.days).concat(Object.keys(R.days || {})).forEach(function (d) { keys[d] = true; });
   Object.keys(keys).forEach(function (d) {
@@ -612,8 +689,10 @@ function mergeStores(L, R) {
   return out;
 }
 function syncNow(quiet) {
-  if (!CFG.SYNC_URL || S.syncing || !navigator.onLine && quiet) return Promise.resolve();
+  if (S.syncing) { S.syncAgain = true; return Promise.resolve(); }
+  if (!CFG.SYNC_URL || !navigator.onLine && quiet) return Promise.resolve();
   S.syncing = true; updateSync();
+  var started = Date.now();
   var hn = $('#h-sync'); if (hn) hn.classList.add('busy');
   return fetch(CFG.SYNC_URL, { cache: 'no-store' }).then(function (r) { return r.text(); }).then(function (text) {
     text = (text || '').trim();
@@ -621,19 +700,20 @@ function syncNow(quiet) {
     return openStore(text).catch(function () { return null; });
   }).then(function (remote) {
     var merged = remote ? mergeStores(S.store, remote) : S.store;
-    return Promise.all([sealStore({ days: merged.days, outsiders: merged.outsiders, edits: merged.edits }), syncToken()]).then(function (a) {
+    return Promise.all([sealStore({ days: merged.days, outsiders: merged.outsiders, edits: merged.edits, fixes: merged.fixes || {} }), syncToken()]).then(function (a) {
       return fetch(CFG.SYNC_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ token: a[1], data: a[0] }) })
         .then(function (r) { return r.text(); }).then(function (res) {
           if (/^DENIED|^ERR/.test(res)) throw new Error('denied');
-          merged.lastSync = Date.now();
-          S.store = merged; normalizeStore(); persist(); ingest();
+          /* ממזגים שוב עם מה שבמכשיר: אולי נשמר משהו בזמן שהסנכרון רץ */
+          S.store = mergeStores(S.store, merged); S.store.lastSync = started; normalizeStore(); persist(); ingest();
           if (!S.dirty) loadDraft();
         });
     });
   }).then(function () {
     S.syncing = false; render(); if (!quiet) toast('הנתונים מסונכרנים');
+    if (S.syncAgain) { S.syncAgain = false; return syncNow(true); }
   }).catch(function () {
-    S.syncing = false; render(); if (!quiet) toast('הסנכרון לא הצליח. בדקי שיש אינטרנט ונסי שוב.');
+    S.syncing = false; S.syncAgain = false; render(); if (!quiet) toast('הסנכרון לא הצליח. בדקי שיש אינטרנט ונסי שוב.');
   });
 }
 
