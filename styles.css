@@ -288,3 +288,11 @@ details.wk[open] summary { font-weight: 600; }
 .search-row { position: relative; margin: 0 0 10px; }
 .search-row .i { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); width: 18px; height: 18px; opacity: .55; pointer-events: none; }
 .search-row .field { width: 100%; padding-right: 38px; box-sizing: border-box; }
+
+/* כל המערכת כמו הדף המקורי */
+.grid.fullg thead th small { display: block; font-weight: 400; font-size: 11px; opacity: .7; }
+.grid.fullg thead th.hh, .grid.fullg td.nm { position: sticky; right: 0; z-index: 3; text-align: center; }
+.grid.fullg thead th.hh { z-index: 4; }
+/* איפה נמצאת מורה */
+.where-res { margin-top: 12px; }
+.where-res .log-line.big { font-size: 18px; font-weight: 600; padding: 12px 4px; }

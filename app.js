@@ -294,7 +294,7 @@ function candidates(slot) {
     if (k === slot.key) return;
     var a = S.draft.assign[k], who = chargedTo(a, S.date, +k.split('|')[0]);
     if (who) used[who] = true;
-    if (+k.split('|')[0] === slot.h) { hourBusy[a.sub] = true; if (a.via) hourBusy[a.via] = true; }
+    if (+k.split('|')[0] === slot.h) { hourBusy[(a.kind === 'aide' ? 'aide:' : '') + a.sub] = true; if (a.via) hourBusy[(a.kind === 'aideSwap' ? 'aide:' : '') + a.via] = true; }
   });
 
   /* ממלאות מקום מבחוץ: קודם כל */
@@ -303,11 +303,11 @@ function candidates(slot) {
     if (oh && (slot.h < oh[0] || slot.h > oh[1])) return; /* לא נמצאת בשעה הזו */
     var mine = S.draft.outFor[n] && S.draft.outFor[n] === slot.absent;
     var c = { id: 'out:' + n, sub: n, label: n + ' · מבחוץ', kind: 'outside', source: (mine ? 'הגיעה במקום ' + (S.byId[slot.absent] ? S.byId[slot.absent].name : slot.absent) : g(n, 'ממלאת מקום מבחוץ', 'ממלא מקום מבחוץ')) + (oh ? ' · שעות ' + oh[0] + '–' + oh[1] : ''), score: mine ? -100 : -55 };
-    if (hourBusy[n]) { c.reason = 'כבר בכיתה אחרת בשעה הזו'; blocked.push(c); } else ok.push(c);
+    if (!hourBusy[n]) ok.push(c); /* כבר משובצת בשעה הזו: לא מציעים שוב */
   });
 
   S.T.forEach(function (t) {
-    if (t.external || awayAt(t.id, slot.h) || isEscort(t.id)) return;
+    if (t.external || awayAt(t.id, slot.h) || isEscort(t.id) || hourBusy[t.id]) return;
     var tk = clsOf(row[t.i]), freed = !!(tk && tripOf(tk, slot.h));
     var info = freed ? { tier: 0, label: 'הכיתה ' + tk + ' ביציאה' } : srcInfo(row[t.i]);
     if (freed && t.name === CFG.ME) freed = false; /* אודליה עצמה: לא מקדימים אותה */
@@ -339,7 +339,7 @@ function candidates(slot) {
   });
 
   S.aides.forEach(function (a) {
-    if (a.cls !== slot.cls) return;
+    if (a.cls !== slot.cls || hourBusy['aide:' + a.name]) return;
     var av = a.avail[L]; if (!av) return;
     if (av !== 'all' && !av[slot.h]) return;
     /* סייעת שמוגדרת "ראשונה" (תהילה בד4) היא האפשרות הראשונה בכיתה שלה */
@@ -350,14 +350,14 @@ function candidates(slot) {
   S.aides.forEach(function (a) {
     if (a.cls === slot.cls || ((CFG.AIDES_ALONE) || []).indexOf(a.name) < 0) return;
     var av = a.avail[L]; if (!av || (av !== 'all' && !av[slot.h])) return;
-    if (hourBusy[a.name] || tripOf(a.cls, slot.h)) return;
+    if (hourBusy['aide:' + a.name] || tripOf(a.cls, slot.h)) return;
     S.T.forEach(function (p) {
       if (p.external || awayAt(p.id, slot.h) || isEscort(p.id) || hourBusy[p.id] || p.home === a.cls) return;
       var pc = row[p.i];
-      if (clsOf(pc) !== a.cls || isRobot(pc)) return;
-      var pk = !!S.knows[p.id][slot.cls];
-      ok.push({ id: 'aideswap:' + a.name + '>' + p.id, sub: p.id, via: a.name, viaCls: a.cls, kind: 'aideSwap', source: a.name + ' (סייעת) נשארת לבד ב' + a.cls,
-        label: p.name + g(p.id, ' עוברת ל', ' עובר ל') + slot.cls + ', ' + a.name + ' (סייעת) נשארת לבד ב' + a.cls, knows: pk, score: 45 + (pk ? 0 : 10) });
+      if (clsOf(pc) !== a.cls) return;
+      var pk = !!S.knows[p.id][slot.cls], rb = isRobot(pc) ? ' (מול רובוטיקה)' : '';
+      ok.push({ id: 'aideswap:' + a.name + '>' + p.id, sub: p.id, via: a.name, viaCls: a.cls, kind: 'aideSwap', source: a.name + ' (סייעת) נשארת לבד ב' + a.cls + rb,
+        label: p.name + g(p.id, ' עוברת ל', ' עובר ל') + slot.cls + ', ' + a.name + ' (סייעת) נשארת לבד ב' + a.cls + rb, knows: pk, score: 45 + (pk ? 0 : 10) });
     });
   });
   ok.sort(function (a, b) { return a.score - b.score; });
@@ -412,6 +412,29 @@ function buildMessages() {
     return { id: p.id, text: tr.map(tripLine).concat([p.text]).join('\n\n') + '\n\nתודה רבה 💛' };
   });
 }
+/* הודעה לכל מי שנכנסת לכיתה: כל השעות שלה ביום, גם אם היא מחליפה כמה מורות */
+function buildBySub() {
+  var by = {}, order = [];
+  function add(who, name, h, txt) {
+    if (!who) return;
+    if (!by[who]) { by[who] = { id: who, name: name, lines: [] }; order.push(who); }
+    by[who].lines.push({ h: h, txt: txt });
+  }
+  slotsFor().forEach(function (s) {
+    var a = S.draft.assign[s.key]; if (!a || !a.sub) return;
+    var t = S.byId[s.absent], ab = t ? t.msgName : s.absent, rb = s.robot ? ' מול רובוטיקה' : '';
+    if (a.kind === 'aide') { add('aide:' + a.sub, a.sub + ' (סייעת)', s.h, s.cls + ' בכיתתך (במקום ' + ab + ')'); return; }
+    add(a.sub, S.byId[a.sub] ? msgOf(a.sub) : a.sub, s.h, s.cls + ' (במקום ' + ab + ')' + rb);
+    if (a.kind === 'swap') add(a.via, msgOf(a.via), s.h, a.viaCls + ' בכיתתך (' + msgOf(a.sub) + g(a.sub, ' עוברת ל', ' עובר ל') + s.cls + ')');
+    if (a.kind === 'aideSwap') add('aide:' + a.via, a.via + ' (סייעת)', s.h, a.viaCls + ' לבד בכיתה (' + msgOf(a.sub) + g(a.sub, ' עוברת ל', ' עובר ל') + s.cls + ')');
+  });
+  return order.map(function (k) {
+    var p = by[k];
+    p.lines.sort(function (x, y) { return x.h - y.h; });
+    return { id: k, label: p.name, text: '⚠️*שיבוץ ל' + p.name + '*⚠️\n' + p.lines.map(function (l) { return l.h + '. ' + l.txt; }).join('\n') + '\n\nתודה רבה 💛' };
+  });
+}
+
 function msgSections() {
   var slots = slotsFor(), out = [], parts = [];
   var trips = S.draft.trips.map(tripLine);
@@ -976,12 +999,13 @@ function copyText(text) {
 }
 
 function openMessage(mode) {
-  mode = mode === 'split' ? 'split' : 'one';
-  var body = '<div class="seg"><button data-mm="one"' + (mode === 'one' ? ' class="on"' : '') + '>הכל בהודעה אחת</button><button data-mm="split"' + (mode === 'split' ? ' class="on"' : '') + '>הודעה לכל מורה</button></div>';
-  var msgs = mode === 'one' ? [{ id: '', text: buildMessage() }] : buildMessages();
+  mode = mode === 'split' || mode === 'bysub' ? mode : 'one';
+  var body = '<div class="seg"><button data-mm="one"' + (mode === 'one' ? ' class="on"' : '') + '>הכל יחד</button><button data-mm="split"' + (mode === 'split' ? ' class="on"' : '') + '>לפי מורה חסרה</button><button data-mm="bysub"' + (mode === 'bysub' ? ' class="on"' : '') + '>לפי מחליפה</button></div>';
+  var msgs = mode === 'one' ? [{ id: '', text: buildMessage() }] : mode === 'split' ? buildMessages() : buildBySub();
+  if (mode !== 'one' && !msgs.length) body += '<div class="empty">אין עדיין שיבוצים.</div>';
   body += msgs.map(function (m, i) {
-    return (mode === 'split' ? '<div class="group-label">' + esc(nameOf(m.id)) + '</div>' : '') +
-      '<textarea class="msg-box" id="msg' + i + '" dir="rtl"' + (mode === 'split' ? ' style="min-height:150px"' : '') + '>' + esc(m.text) + '</textarea>' +
+    return (mode !== 'one' ? '<div class="group-label">' + esc(m.label || nameOf(m.id)) + '</div>' : '') +
+      '<textarea class="msg-box" id="msg' + i + '" dir="rtl"' + (mode !== 'one' ? ' style="min-height:150px"' : '') + '>' + esc(m.text) + '</textarea>' +
       '<div class="row-btns" style="margin:8px 0 14px"><button class="btn small" data-cp="' + i + '">' + ic('copy') + 'העתקה</button><button class="btn primary small" data-wa="' + i + '">' + ic('chat') + 'שליחה בוואטסאפ</button></div>';
   }).join('');
   openSheet('הודעה לוואטסאפ', 'אפשר לערוך את הנוסח לפני השליחה', body, '',
@@ -1127,6 +1151,38 @@ function editCell(L, hr, t, done) {
     });
 }
 
+function bindWhere() { var b = $('#where'); if (b) b.onclick = openWhere; }
+function cellText(v) {
+  v = norm(v);
+  if (!v) return 'לא בבית הספר';
+  if (clsOf(v)) return 'בכיתה ' + clsOf(v) + (isRobot(v) ? ' (מול רובוטיקה)' : '');
+  var i = srcInfo(v); return i ? i.label : v;
+}
+function openWhere() {
+  var L0 = letterOf(S.date) || 'א'; if (!S.sched[L0]) L0 = 'א';
+  var names = S.T.filter(function (t) { return !t.external; });
+  openSheet('איפה נמצאת מורה?', 'כותבים שם, בוחרים יום ושעה',
+    '<div style="margin:0 6px"><input id="wn" class="field" list="wl" placeholder="שם המורה" autocomplete="off" style="width:100%;margin-bottom:8px"><datalist id="wl">' + names.map(function (t) { return '<option value="' + esc(t.label) + '">'; }).join('') + '</datalist>' +
+    '<div style="display:flex;gap:8px"><select id="wd" class="select" style="flex:1">' + LETTERS.map(function (x) { return '<option value="' + x + '"' + (x === L0 ? ' selected' : '') + '>יום ' + DAY_NAME[x] + '</option>'; }).join('') + '</select>' +
+    '<select id="wh" class="select" style="flex:1"><option value="0">כל היום</option>' + [1, 2, 3, 4, 5, 6].map(function (n) { return '<option value="' + n + '">שעה ' + n + '</option>'; }).join('') + '</select></div>' +
+    '<div id="wr" class="where-res"></div></div>', '', function (root) {
+      function show() {
+        var q = $('#wn', root).value.trim(), L = $('#wd', root).value, hr = +$('#wh', root).value, out = $('#wr', root);
+        if (!q) { out.innerHTML = ''; return; }
+        var t = names.filter(function (x) { return x.label === q; })[0] || names.filter(function (x) { return x.label.indexOf(q) === 0; })[0] || names.filter(function (x) { return x.label.indexOf(q) >= 0; })[0];
+        if (!t) { out.innerHTML = '<div class="empty">לא מצאתי מורה בשם הזה.</div>'; return; }
+        var rows = S.sched[L] || [], mx = MAX_H[L], hrs = hr ? [hr] : [];
+        if (!hr) for (var k = 1; k <= mx; k++) hrs.push(k);
+        out.innerHTML = '<div class="group-label">' + esc(t.label) + ' · יום ' + DAY_NAME[L] + '</div>' + hrs.map(function (k) {
+          var v = k > mx ? '' : (rows[k - 1] || [])[t.i] || '';
+          return '<div class="log-line' + (hr ? ' big' : '') + '"><span class="h">שעה ' + k + '</span><span>' + esc(k > mx ? 'אין שעה כזו ביום הזה' : cellText(v)) + '</span></div>';
+        }).join('');
+      }
+      ['wn', 'wd', 'wh'].forEach(function (id) { $('#' + id, root).oninput = show; $('#' + id, root).onchange = show; });
+      setTimeout(function () { $('#wn', root).focus(); }, 50);
+    });
+}
+
 function hasEdits() {
   var e = S.store.edits;
   return ['cells', 'headers'].some(function (g) { return Object.keys(e[g]).some(function (k) { return e[g][k] && e[g][k].v != null; }); });
@@ -1138,13 +1194,15 @@ function renderFullSched(h) {
   var rows = S.sched[L] || [], mx = MAX_H[L];
   var ts = S.T.filter(function (t) { return !t.external && rows.slice(0, mx).some(function (r) { return (r[t.i] || '') !== ''; }); });
   h += '<div class="search-row">' + ic('search') + '<input type="search" class="field" id="psearch" placeholder="חיפוש לפי שם…" autocomplete="off" value="' + esc(S.schedQ || '') + '"></div>';
-  h += '<div class="grid-wrap full"><table class="grid fullg"><thead><tr><th>מורה</th>';
-  for (var hr = 1; hr <= mx; hr++) h += '<th>' + hr + '</th>';
-  h += '</tr></thead><tbody>' + ts.map(function (t) {
-    var r = '<tr><td class="nm">' + esc(t.label) + '</td>';
-    for (var hr = 1; hr <= mx; hr++) { var v = (rows[hr - 1] || [])[t.i] || ''; r += '<td class="' + (clsOf(v) ? (clsOf(v) === t.home ? 'c own' : 'c') : 'f') + ' editable" data-fc="' + esc(t.id) + '|' + hr + '">' + esc(v) + '</td>'; }
-    return r + '</tr>';
-  }).join('') + '</tbody></table></div>';
+  h += '<div class="grid-wrap full"><table class="grid fullg"><thead><tr><th class="hh">שעה</th>' +
+    ts.map(function (t) { return '<th data-col="' + esc(t.label) + '">' + esc(t.name) + (t.home ? '<small>' + esc(t.home) + '</small>' : '') + '</th>'; }).join('') + '</tr></thead><tbody>';
+  for (var hr = 1; hr <= mx; hr++) {
+    h += '<tr><td class="nm">' + hr + '</td>' + ts.map(function (t) {
+      var v = (rows[hr - 1] || [])[t.i] || '';
+      return '<td class="' + (clsOf(v) ? (clsOf(v) === t.home ? 'c own' : 'c') : 'f') + ' editable" data-fc="' + esc(t.id) + '|' + hr + '">' + esc(v) + '</td>';
+    }).join('') + '</tr>';
+  }
+  h += '</tbody></table></div>';
   h += '<p class="foot-note">יום ' + DAY_NAME[L] + ' · ' + ts.length + ' מורות. אפשר להגדיל באצבעות ולגלול לצדדים. לחיצה על משבצת משנה אותה.</p>';
   $('#view').innerHTML = h;
   $$('[data-mode]').forEach(function (b) { b.onclick = function () { S.schedMode = b.getAttribute('data-mode'); S.schedPick = ''; renderSched(); }; });
@@ -1155,7 +1213,8 @@ function renderFullSched(h) {
   var ps = $('#psearch');
   ps.oninput = function () {
     S.schedQ = ps.value; var q = ps.value.trim();
-    $$('.fullg tbody tr').forEach(function (tr) { tr.style.display = !q || tr.firstChild.textContent.indexOf(q) >= 0 ? '' : 'none'; });
+    var hide = $$('.fullg thead th').map(function (th, i) { return i > 0 && q && (th.getAttribute('data-col') || '').indexOf(q) < 0; });
+    $$('.fullg tr').forEach(function (tr) { Array.prototype.forEach.call(tr.children, function (c, i) { c.style.display = hide[i] ? 'none' : ''; }); });
   };
   if (S.schedQ) ps.oninput();
 }
@@ -1166,7 +1225,8 @@ function renderSched() {
   if (!S.schedPick || !list.some(function (x) { return x[0] === S.schedPick; })) S.schedPick = list.length ? list[0][0] : '';
   var tm = S.schedMode === 'teacher';
   var h = '<div class="seg"><button data-mode="teacher" class="' + (tm ? 'on' : '') + '">לפי מורה</button><button data-mode="class" class="' + (S.schedMode === 'class' ? 'on' : '') + '">לפי כיתה</button><button data-mode="all" class="' + (S.schedMode === 'all' ? 'on' : '') + '">כל המערכת</button></div>';
-  if (S.schedMode === 'all') { renderFullSched(h); return; }
+  h = '<div class="row-btns" style="justify-content:center;margin:0 0 10px"><button class="btn small" id="where">' + ic('search') + 'איפה נמצאת מורה בשעה מסוימת?</button></div>' + h;
+  if (S.schedMode === 'all') { renderFullSched(h); bindWhere(); return; }
   if (S.schedMode !== 'class') h += '<div class="search-row">' + ic('search') + '<input type="search" class="field" id="psearch" placeholder="חיפוש לפי שם…" autocomplete="off" value="' + esc(S.schedQ || '') + '"></div>';
   h += '<select class="select" id="pick" aria-label="בחירה">' + list.map(function (x) { return '<option value="' + esc(x[0]) + '"' + (x[0] === S.schedPick ? ' selected' : '') + '>' + esc(x[1]) + '</option>'; }).join('') + '</select>';
   h += '<div class="grid-wrap"><table class="grid"><thead><tr><th></th>' + LETTERS.map(function (L) { return '<th>' + DAY_NAME[L] + '</th>'; }).join('') + '</tr></thead><tbody>';
@@ -1209,6 +1269,7 @@ function renderSched() {
       editCell(p[0], +p[1], t, function () { renderSched(); });
     };
   });
+  bindWhere();
   var rn = $('#rename'); if (rn) rn.onclick = function () {
     var t = S.byId[S.schedPick]; if (!t) return;
     openSheet('שינוי שם', 'שם מלא, ובסוף כיתת החינוך אם יש (למשל: שרה כהן ו4)',
