@@ -281,7 +281,7 @@ details.wk[open] summary { font-weight: 600; }
 .grid.fullg { font-size: 13px; min-width: 100%; }
 .grid.fullg td, .grid.fullg th { padding: 5px 6px; white-space: nowrap; text-align: center; }
 .grid.fullg td.nm { position: sticky; right: 0; background: var(--card, #fff); font-weight: 600; text-align: right; z-index: 1; }
-.grid.fullg thead th { position: sticky; top: 0; background: var(--card, #fff); z-index: 2; }
+.grid.fullg thead th { position: sticky; top: 0; background: var(--teal); color: #fff; z-index: 2; min-width: 54px; line-height: 1.25; }
 .grid.fullg td.own { font-weight: 700; }
 
 /* חיפוש מורה לפי שם */
@@ -296,3 +296,6 @@ details.wk[open] summary { font-weight: 600; }
 /* איפה נמצאת מורה */
 .where-res { margin-top: 12px; }
 .where-res .log-line.big { font-size: 18px; font-weight: 600; padding: 12px 4px; }
+.grid.fullg thead th small { color: #fff; opacity: .85; }
+.grid.fullg td.nm { background: var(--teal-soft); color: var(--teal-text); }
+.grid.fullg thead th.hh { background: var(--teal); color: #fff; }
