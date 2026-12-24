@@ -66,7 +66,7 @@ function srcInfo(cell) {
   if (!c || isRobot(c) || clsOf(c)) return null;
   if (c === 'עיצוב') return null;
   var basic = { 'פ': 'פרטני', "פ'": 'פרטני', 'ש': 'שהייה', "ש'": 'שהייה', 'ע': 'עולים', "ע'": 'עולים', 'נ"כ': 'ניהול כיתה', 'רוחב': 'שעת רוחב' };
-  if (basic[c]) return { tier: 1, label: basic[c] };
+  if (basic[c]) return { tier: 1, label: basic[c], first: c === 'רוחב' }; /* מורה בשעת רוחב: אפשרות ראשונה */
   if (c.indexOf('צוות') === 0 || /^צ"/.test(c)) return { tier: 1, label: teamLabel(c) };
   if (c === 'תפקיד' || c === 'אלמז' || c === 'רכזים' || c.indexOf('מצוי') === 0) return { tier: 2, label: c.indexOf('מצוי') === 0 ? 'מצוינות' : c };
   if (c === 'שילוב') return { tier: 4, label: 'שילוב' };
@@ -118,7 +118,7 @@ function renameIds(days) {
     var d = days[k]; if (!d || d.deleted) return;
     if (d.absent) d.absent = d.absent.map(rn);
     if (d.absHours) { var ah = {}; Object.keys(d.absHours).forEach(function (x) { ah[rn(x)] = d.absHours[x]; }); d.absHours = ah; }
-    (d.subs || []).forEach(function (r) { r.absent = rn(r.absent); if (r.kind !== 'outside' && r.kind !== 'custom' && r.kind !== 'aide') r.sub = rn(r.sub); if (r.kind === 'swap') r.via = rn(r.via); });
+    (d.subs || []).forEach(function (r) { r.absent = rn(r.absent); if (r.kind !== 'outside' && r.kind !== 'custom' && r.kind !== 'aide') r.sub = rn(r.sub); if (r.kind === 'swap' || r.kind === 'pair') r.via = rn(r.via); });
     (d.trips || []).forEach(function (t) { t.with = (t.with || []).map(rn); });
     if (d.outFor) Object.keys(d.outFor).forEach(function (n) { d.outFor[n] = rn(d.outFor[n]); });
   });
@@ -335,7 +335,7 @@ function candidates(slot) {
     var knows = !!S.knows[t.id][slot.cls];
     var base = t.home === slot.cls ? 0 : knows ? 100 : 200;
     var d = { id: t.id, sub: t.id, label: t.label, kind: 'teacher', source: info.label, knows: knows, own: t.home === slot.cls, week: w, month: m,
-      score: freed ? -40 + (knows ? 0 : 5) + bal * 0.25 : base + info.tier * 10 + bal };
+      score: freed ? -40 + (knows ? 0 : 5) + bal * 0.25 : info.first ? -50 + (knows ? 0 : 2) + bal * 0.25 : base + info.tier * 10 + bal };
     if (why) { d.reason = why; blocked.push(d); } else ok.push(d);
   });
 
@@ -345,7 +345,7 @@ function candidates(slot) {
     if (av !== 'all' && !av[slot.h]) return;
     /* סייעת שמוגדרת "ראשונה" (תהילה בד4) היא האפשרות הראשונה בכיתה שלה */
     var first = ((CFG.AIDES_FIRST) || []).indexOf(a.name) >= 0;
-    ok.push({ id: 'aide:' + a.name, sub: a.name, label: a.name + ' · סייעת', kind: 'aide', source: 'נשארת בכיתתה', knows: true, score: first ? -60 : 235 });
+    ok.push({ id: 'aide:' + a.name, sub: a.name, label: a.name + ' · סייעת', kind: 'aide', source: aideHome(a.name) === a.cls ? 'נשארת בכיתתה' : 'סייעת של ' + aideHome(a.name), knows: true, score: first ? -60 : ((CFG.AIDES_KNOWN) || []).indexOf(a.name) >= 0 ? 150 : 235 });
   });
   /* מורה מקצועית בכיתה של סייעת (לא המחנכת) עוברת לכיתה החסרה, והסייעת נשארת לבד */
   S.aides.forEach(function (a) {
@@ -361,10 +361,23 @@ function candidates(slot) {
         label: p.name + g(p.id, ' עוברת ל', ' עובר ל') + slot.cls + ', ' + a.name + ' (סייעת) נשארת לבד ב' + a.cls + rb, knows: pk, score: 45 + (pk ? 0 : 10) });
     });
   });
+  /* שתי מורות באותה כיתה באותה שעה: אחת עוברת לכיתה החסרה והשנייה נשארת. המחנכת לא יוצאת מכיתתה */
+  var here = S.T.filter(function (t) { return !t.external && clsOf(row[t.i]) && !awayAt(t.id, slot.h) && !isEscort(t.id) && !hourBusy[t.id]; });
+  here.forEach(function (p) {
+    var k = clsOf(row[p.i]);
+    if (k === slot.cls || p.home === k || tripOf(k, slot.h)) return;
+    var stay = here.filter(function (q) { return q.id !== p.id && clsOf(row[q.i]) === k; });
+    var q = stay.filter(function (x) { return x.home === k; })[0] || stay[0]; if (!q) return;
+    var pk = !!S.knows[p.id][slot.cls];
+    ok.push({ id: 'pair:' + p.id + '>' + q.id, sub: p.id, via: q.id, viaCls: k, kind: 'pair', source: 'שתי מורות ב' + k + ', ' + q.name + g(q.id, ' נשארת', ' נשאר'),
+      label: p.name + g(p.id, ' עוברת ל', ' עובר ל') + slot.cls + ', ' + q.name + g(q.id, ' נשארת לבד ב', ' נשאר לבד ב') + k, knows: pk, score: -54 + (pk ? 0 : 2) });
+  });
   ok.sort(function (a, b) { return a.score - b.score; });
   return { ok: ok, blocked: blocked };
 }
 
+/* הכיתה הקבועה של הסייעת: הראשונה שרשומה לה */
+function aideHome(n) { var a = S.aides.filter(function (x) { return x.name === n; })[0]; return a ? a.cls : ''; }
 function pickOf(x) { return { sub: x.sub, kind: x.kind, source: x.source, via: x.via, viaCls: x.viaCls }; }
 
 function autoFill() {
@@ -400,6 +413,7 @@ function subNote(a) {
   if (!a) return '';
   if (a.kind === 'swap') { var v = S.byId[a.via]; return (v ? v.name : a.via) + g(a.via, ' נכנסת לכיתתה ', ' נכנס לכיתתו ') + (a.viaCls || ''); }
   if (a.kind === 'aideSwap') return a.via + ' (סייעת) נשארת לבד ב' + (a.viaCls || '');
+  if (a.kind === 'pair') return (S.byId[a.via] ? S.byId[a.via].name : a.via) + g(a.via, ' נשארת לבד ב', ' נשאר לבד ב') + (a.viaCls || '');
   return a.source || '';
 }
 
@@ -424,9 +438,10 @@ function buildBySub() {
   slotsFor().forEach(function (s) {
     var a = S.draft.assign[s.key]; if (!a || !a.sub) return;
     var t = S.byId[s.absent], ab = t ? t.msgName : s.absent, rb = s.robot ? ' מול רובוטיקה' : '';
-    if (a.kind === 'aide') { add('aide:' + a.sub, a.sub + ' (סייעת)', s.h, s.cls + ' בכיתתך (במקום ' + ab + ')'); return; }
+    if (a.kind === 'aide') { add('aide:' + a.sub, a.sub + ' (סייעת)', s.h, s.cls + (aideHome(a.sub) === s.cls ? ' בכיתתך' : '') + ' (במקום ' + ab + ')'); return; }
     add(a.sub, S.byId[a.sub] ? msgOf(a.sub) : a.sub, s.h, s.cls + ' (במקום ' + ab + ')' + rb);
     if (a.kind === 'swap') add(a.via, msgOf(a.via), s.h, a.viaCls + ' בכיתתך (' + msgOf(a.sub) + g(a.sub, ' עוברת ל', ' עובר ל') + s.cls + ')');
+    if (a.kind === 'pair') add(a.via, msgOf(a.via), s.h, a.viaCls + ' לבד בכיתה (' + msgOf(a.sub) + g(a.sub, ' עוברת ל', ' עובר ל') + s.cls + ')');
     if (a.kind === 'aideSwap') add('aide:' + a.via, a.via + ' (סייעת)', s.h, a.viaCls + ' לבד בכיתה (' + msgOf(a.sub) + g(a.sub, ' עוברת ל', ' עובר ל') + s.cls + ')');
   });
   return order.map(function (k) {
@@ -447,9 +462,10 @@ function msgSections() {
     mine.forEach(function (s) {
       var a = S.draft.assign[s.key], txt = '______';
       if (a) {
-        if (a.kind === 'aide') txt = a.sub + ' (סייעת) בכיתתה';
+        if (a.kind === 'aide') txt = a.sub + ' (סייעת)' + (aideHome(a.sub) === s.cls ? ' בכיתתה' : '');
         else if (a.kind === 'outside') txt = a.sub;
         else if (a.kind === 'swap') txt = msgOf(a.sub) + ', ' + msgOf(a.via) + g(a.via, ' בכיתתה', ' בכיתתו');
+        else if (a.kind === 'pair') txt = msgOf(a.sub) + ', ' + msgOf(a.via) + ' לבד ב' + a.viaCls;
         else if (a.kind === 'aideSwap') txt = msgOf(a.sub) + ', ' + a.via + ' (סייעת) לבד ב' + a.viaCls;
         else txt = msgOf(a.sub);
       }
@@ -781,7 +797,7 @@ function renderToday() {
           if (a) meta += ' · ' + subNote(a);
           h += '<button class="slot' + (a ? '' : ' open') + '" data-slot="' + esc(s.key) + '">' +
             '<span class="cls hr"><small>שעה</small>' + s.h + '</span><span class="slot-main"><span class="sub-name">' +
-            (a ? esc(subLabel(a)) + (a.kind === 'swap' ? ' <span class="tag good">החלפת כיתות</span>' : a.kind === 'aideSwap' ? ' <span class="tag good">סייעת נשארת</span>' : '') : 'לבחור מחליפה') +
+            (a ? esc(subLabel(a)) + (a.kind === 'swap' ? ' <span class="tag good">החלפת כיתות</span>' : a.kind === 'aideSwap' ? ' <span class="tag good">סייעת נשארת</span>' : a.kind === 'pair' ? ' <span class="tag good">שתי מורות בכיתה</span>' : '') : 'לבחור מחליפה') +
             '</span><span class="slot-meta">' + esc(meta) + '</span></span><span class="chev">' + ic('chevL') + '</span></button>';
         });
         h += '</div>';
@@ -1160,6 +1176,7 @@ function renderLog() {
       rows.map(function (r) {
         var t = S.byId[r.absent];
         var s = !r.sub ? 'לא כוסה' : r.kind === 'swap' ? (S.byId[r.via] ? S.byId[r.via].name : r.via) + g(r.via, ' נכנסה לכיתתה ', ' נכנס לכיתתו ') + r.viaCls + ' · ' + (S.byId[r.sub] ? S.byId[r.sub].name : r.sub) + g(r.sub, ' עברה לכאן', ' עבר לכאן') + ' (לא נספר)' :
+          r.kind === 'pair' ? (S.byId[r.sub] ? S.byId[r.sub].name : r.sub) + g(r.sub, ' עברה לכיתה', ' עבר לכיתה') + ' (לא נספר), ' + subNote(r) :
           r.kind === 'aideSwap' ? (S.byId[r.sub] ? S.byId[r.sub].name : r.sub) + g(r.sub, ' עברה לכיתה', ' עבר לכיתה') + ' (לא נספר), ' + r.via + ' (סייעת) לבד ב' + r.viaCls : subLabel(r);
         return '<div class="log-line' + (r.sub ? '' : ' miss') + '"><span class="h">שעה ' + r.hour + '</span><span>' + esc(r.cls) + ' · ' + esc(s) + ' <span style="color:var(--faint)">(במקום ' + esc(t ? t.name : r.absent) + ')</span></span></div>';
       }).join('') + '</button>';
@@ -1188,13 +1205,13 @@ function downloadFile(name, text, type) {
 }
 
 function exportCsv(mo) {
-  var kinds = { teacher: 'מורה', swap: 'החלפת כיתות', aide: 'סייעת', outside: 'מבחוץ', custom: 'ידני', aideSwap: 'סייעת נשארת לבד' };
+  var kinds = { teacher: 'מורה', swap: 'החלפת כיתות', aide: 'סייעת', outside: 'מבחוץ', custom: 'ידני', aideSwap: 'סייעת נשארת לבד', pair: 'שתי מורות בכיתה' };
   var rows = [['תאריך', 'יום', 'שעה', 'כיתה', 'מורה חסרה', 'מי נכנסה לכיתה', 'סוג', 'מאיזו שעה', 'הערה', 'נספר כמילוי מקום ל']];
   allSubs().filter(function (r) { return r.date.slice(0, 7) === mo; }).sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : a.hour - b.hour; })
     .forEach(function (r) {
       var who = chargedTo(r, r.date, r.hour);
       rows.push([r.date.split('-').reverse().join('/'), DAY_NAME[letterOf(r.date)] || '', r.hour, r.cls, r.absent, r.sub || 'לא כוסה', kinds[r.kind] || '', r.source,
-        r.kind === 'swap' ? subNote(r) : r.kind === 'aideSwap' ? subNote(r) : '', who ? nameOf(who) : '']);
+        r.kind === 'swap' ? subNote(r) : r.kind === 'aideSwap' || r.kind === 'pair' ? subNote(r) : '', who ? nameOf(who) : '']);
     });
   rows.push([]); rows.push(['היעדרויות']); rows.push(['תאריך', 'יום', 'מורה']);
   liveDays().filter(function (d) { return d.slice(0, 7) === mo; }).sort().forEach(function (d) {
@@ -1272,10 +1289,10 @@ function renderFullSched(h) {
   var L = S.fullDay || letterOf(S.date) || 'א'; if (!S.sched[L]) L = 'א';
   h += '<div class="seg days">' + LETTERS.map(function (x) { return '<button data-fd="' + x + '"' + (x === L ? ' class="on"' : '') + '>' + DAY_NAME[x] + '</button>'; }).join('') + '</div>';
   var rows = S.sched[L] || [], mx = MAX_H[L];
-  var ts = S.T.filter(function (t) { return !t.external && rows.slice(0, mx).some(function (r) { return (r[t.i] || '') !== ''; }); });
+  var ts = S.T.filter(function (t) { return rows.slice(0, mx).some(function (r) { return (r[t.i] || '') !== ''; }); });
   h += '<div class="search-row">' + ic('search') + '<input type="search" class="field" id="psearch" placeholder="חיפוש לפי שם…" autocomplete="off" value="' + esc(S.schedQ || '') + '"></div>';
   h += '<div class="grid-wrap full"><table class="grid fullg"><thead><tr><th class="hh">שעה</th>' +
-    ts.map(function (t) { return '<th data-col="' + esc(t.label) + '">' + esc(t.name) + (t.home ? '<small>' + esc(t.home) + '</small>' : '') + '</th>'; }).join('') + '</tr></thead><tbody>';
+    ts.map(function (t) { return '<th data-col="' + esc(t.name === 'רובוטי' ? 'רובוטיקה' : t.label) + '">' + esc(t.name === 'רובוטי' ? 'רובוטיקה' : t.name) + (t.home ? '<small>' + esc(t.home) + '</small>' : '') + '</th>'; }).join('') + '</tr></thead><tbody>';
   for (var hr = 1; hr <= mx; hr++) {
     h += '<tr><td class="nm">' + hr + '</td>' + ts.map(function (t) {
       var v = (rows[hr - 1] || [])[t.i] || '';
@@ -1283,7 +1300,7 @@ function renderFullSched(h) {
     }).join('') + '</tr>';
   }
   h += '</tbody></table></div>';
-  h += '<p class="foot-note">יום ' + DAY_NAME[L] + ' · ' + ts.length + ' מורות. אפשר להגדיל באצבעות ולגלול לצדדים. לחיצה על משבצת משנה אותה.</p>';
+  h += '<p class="foot-note">יום ' + DAY_NAME[L] + ' · ' + ts.filter(function (t) { return !t.external; }).length + ' מורות, וגם חוג ורובוטיקה. אפשר להגדיל באצבעות ולגלול לצדדים. לחיצה על משבצת משנה אותה.</p>';
   $('#view').innerHTML = h;
   $$('[data-mode]').forEach(function (b) { b.onclick = function () { S.schedMode = b.getAttribute('data-mode'); S.schedPick = ''; renderSched(); }; });
   $$('[data-fd]').forEach(function (b) { b.onclick = function () { S.fullDay = b.getAttribute('data-fd'); renderSched(); }; });
