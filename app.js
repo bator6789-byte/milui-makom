@@ -144,7 +144,7 @@ function teachingAt(id, date, h) {
   var t = S.byId[id], L = letterOf(date); if (!t || !L || !S.sched[L] || !h) return false;
   var row = S.sched[L][h - 1]; if (!row) return false;
   /* גם מורה שהתפנתה בגלל יציאה של הכיתה שלה לא נספרת: רק שעה בלי הוראה */
-  return !!clsOf(row[t.i]);
+  return !!clsOf(row[t.i]) || norm(row[t.i]) === 'רוחב'; /* גם שעת רוחב לא נספרת */
 }
 function chargedTo(a, date, h) {
   if (a.kind === 'swap') return a.via;
@@ -365,6 +365,7 @@ function candidates(slot) {
   var here = S.T.filter(function (t) { return !t.external && clsOf(row[t.i]) && !awayAt(t.id, slot.h) && !isEscort(t.id) && !hourBusy[t.id]; });
   here.forEach(function (p) {
     var k = clsOf(row[p.i]);
+    if (k === slot.cls && p.id !== slot.absent) ok.push({ id: 'stay:' + p.id, sub: p.id, label: p.name + g(p.id, ' נשארת לבד ב', ' נשאר לבד ב') + k, kind: 'stay', source: g(p.id, 'כבר נמצאת בכיתה בשעה הזו', 'כבר נמצא בכיתה בשעה הזו'), knows: true, score: -90 });
     if (k === slot.cls || p.home === k || tripOf(k, slot.h)) return;
     var stay = here.filter(function (q) { return q.id !== p.id && clsOf(row[q.i]) === k; });
     var q = stay.filter(function (x) { return x.home === k; })[0] || stay[0]; if (!q) return;
@@ -439,6 +440,7 @@ function buildBySub() {
     var a = S.draft.assign[s.key]; if (!a || !a.sub) return;
     var t = S.byId[s.absent], ab = t ? t.msgName : s.absent, rb = s.robot ? ' מול רובוטיקה' : '';
     if (a.kind === 'aide') { add('aide:' + a.sub, a.sub + ' (סייעת)', s.h, s.cls + (aideHome(a.sub) === s.cls ? ' בכיתתך' : '') + ' (במקום ' + ab + ')'); return; }
+    if (a.kind === 'stay') { add(a.sub, msgOf(a.sub), s.h, s.cls + ' לבד בכיתה (בלי ' + ab + ')' + rb); return; }
     add(a.sub, S.byId[a.sub] ? msgOf(a.sub) : a.sub, s.h, s.cls + ' (במקום ' + ab + ')' + rb);
     if (a.kind === 'swap') add(a.via, msgOf(a.via), s.h, a.viaCls + ' בכיתתך (' + msgOf(a.sub) + g(a.sub, ' עוברת ל', ' עובר ל') + s.cls + ')');
     if (a.kind === 'pair') add(a.via, msgOf(a.via), s.h, a.viaCls + ' לבד בכיתה (' + msgOf(a.sub) + g(a.sub, ' עוברת ל', ' עובר ל') + s.cls + ')');
@@ -465,6 +467,7 @@ function msgSections() {
         if (a.kind === 'aide') txt = a.sub + ' (סייעת)' + (aideHome(a.sub) === s.cls ? ' בכיתתה' : '');
         else if (a.kind === 'outside') txt = a.sub;
         else if (a.kind === 'swap') txt = msgOf(a.sub) + ', ' + msgOf(a.via) + g(a.via, ' בכיתתה', ' בכיתתו');
+        else if (a.kind === 'stay') txt = msgOf(a.sub) + ' לבד בכיתה';
         else if (a.kind === 'pair') txt = msgOf(a.sub) + ', ' + msgOf(a.via) + ' לבד ב' + a.viaCls;
         else if (a.kind === 'aideSwap') txt = msgOf(a.sub) + ', ' + a.via + ' (סייעת) לבד ב' + a.viaCls;
         else txt = msgOf(a.sub);
@@ -797,7 +800,7 @@ function renderToday() {
           if (a) meta += ' · ' + subNote(a);
           h += '<button class="slot' + (a ? '' : ' open') + '" data-slot="' + esc(s.key) + '">' +
             '<span class="cls hr"><small>שעה</small>' + s.h + '</span><span class="slot-main"><span class="sub-name">' +
-            (a ? esc(subLabel(a)) + (a.kind === 'swap' ? ' <span class="tag good">החלפת כיתות</span>' : a.kind === 'aideSwap' ? ' <span class="tag good">סייעת נשארת</span>' : a.kind === 'pair' ? ' <span class="tag good">שתי מורות בכיתה</span>' : '') : 'לבחור מחליפה') +
+            (a ? esc(subLabel(a)) + (a.kind === 'swap' ? ' <span class="tag good">החלפת כיתות</span>' : a.kind === 'aideSwap' ? ' <span class="tag good">סייעת נשארת</span>' : a.kind === 'stay' ? ' <span class="tag good">נשארת לבד</span>'.replace('נשארת', g(a.sub, 'נשארת', 'נשאר')) : a.kind === 'pair' ? ' <span class="tag good">שתי מורות בכיתה</span>' : '') : 'לבחור מחליפה') +
             '</span><span class="slot-meta">' + esc(meta) + '</span></span><span class="chev">' + ic('chevL') + '</span></button>';
         });
         h += '</div>';
@@ -1176,6 +1179,7 @@ function renderLog() {
       rows.map(function (r) {
         var t = S.byId[r.absent];
         var s = !r.sub ? 'לא כוסה' : r.kind === 'swap' ? (S.byId[r.via] ? S.byId[r.via].name : r.via) + g(r.via, ' נכנסה לכיתתה ', ' נכנס לכיתתו ') + r.viaCls + ' · ' + (S.byId[r.sub] ? S.byId[r.sub].name : r.sub) + g(r.sub, ' עברה לכאן', ' עבר לכאן') + ' (לא נספר)' :
+          r.kind === 'stay' ? (S.byId[r.sub] ? S.byId[r.sub].name : r.sub) + g(r.sub, ' נשארה לבד בכיתה', ' נשאר לבד בכיתה') + ' (לא נספר)' :
           r.kind === 'pair' ? (S.byId[r.sub] ? S.byId[r.sub].name : r.sub) + g(r.sub, ' עברה לכיתה', ' עבר לכיתה') + ' (לא נספר), ' + subNote(r) :
           r.kind === 'aideSwap' ? (S.byId[r.sub] ? S.byId[r.sub].name : r.sub) + g(r.sub, ' עברה לכיתה', ' עבר לכיתה') + ' (לא נספר), ' + r.via + ' (סייעת) לבד ב' + r.viaCls : subLabel(r);
         return '<div class="log-line' + (r.sub ? '' : ' miss') + '"><span class="h">שעה ' + r.hour + '</span><span>' + esc(r.cls) + ' · ' + esc(s) + ' <span style="color:var(--faint)">(במקום ' + esc(t ? t.name : r.absent) + ')</span></span></div>';
@@ -1205,7 +1209,7 @@ function downloadFile(name, text, type) {
 }
 
 function exportCsv(mo) {
-  var kinds = { teacher: 'מורה', swap: 'החלפת כיתות', aide: 'סייעת', outside: 'מבחוץ', custom: 'ידני', aideSwap: 'סייעת נשארת לבד', pair: 'שתי מורות בכיתה' };
+  var kinds = { teacher: 'מורה', swap: 'החלפת כיתות', aide: 'סייעת', outside: 'מבחוץ', custom: 'ידני', aideSwap: 'סייעת נשארת לבד', pair: 'שתי מורות בכיתה', stay: 'נשארת לבד בכיתה' };
   var rows = [['תאריך', 'יום', 'שעה', 'כיתה', 'מורה חסרה', 'מי נכנסה לכיתה', 'סוג', 'מאיזו שעה', 'הערה', 'נספר כמילוי מקום ל']];
   allSubs().filter(function (r) { return r.date.slice(0, 7) === mo; }).sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : a.hour - b.hour; })
     .forEach(function (r) {
