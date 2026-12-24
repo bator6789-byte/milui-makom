@@ -1252,7 +1252,91 @@ function editCell(L, hr, t, done) {
     });
 }
 
-function bindWhere() { var b = $('#where'); if (b) b.onclick = openWhere; }
+function bindWhere() { var b = $('#where'); if (b) b.onclick = openWhere; var f = $('#free'); if (f) f.onclick = openFree; }
+
+/* ---------- מתי כמה מורות פנויות יחד ---------- */
+/* לכל יום ושעה: מי פנויה (בבית הספר ולא בכיתה), מי מלמדת ומי יכולה להחליף אותה, ומי לא בבית הספר. לפי המערכת הקבועה */
+function freeSlots(ids) {
+  var keep = { date: S.date, draft: S.draft }, out = [];
+  /* שבוע רחוק בלי נתונים, כדי שהיעדרויות והחלפות שמורות לא ישפיעו */
+  var sunday = weekRange(addDays(ymd(new Date()), 3650))[0];
+  try {
+    LETTERS.forEach(function (L, li) {
+      for (var h = 1; h <= MAX_H[L]; h++) {
+        var row = (S.sched[L] || [])[h - 1]; if (!row) continue;
+        var r = { L: L, h: h, free: [], teach: [], out: [], cover: {} };
+        ids.forEach(function (id) { var v = row[S.byId[id].i]; (!v ? r.out : clsOf(v) || isRobot(v) ? r.teach : r.free).push(id); });
+        if (r.teach.length) {
+          S.date = addDays(sunday, li);
+          var hrs = {}; ids.forEach(function (id) { hrs[id] = [h, h]; });
+          /* כל מי שנבחרה תפוסה בפגישה, ולכן לא מוצעת כמחליפה */
+          S.draft = { absent: ids.slice(), absHours: hrs, trips: [], outside: [], outHours: {}, outFor: {}, assign: {} };
+          autoFill();
+          r.teach.forEach(function (id) { var a = S.draft.assign[h + '|' + id]; if (a) r.cover[id] = a; });
+        }
+        r.open = r.teach.filter(function (id) { return !r.cover[id]; }).length;
+        out.push(r);
+      }
+    });
+  } finally { S.date = keep.date; S.draft = keep.draft; }
+  return out;
+}
+function openFree() {
+  var ids = S.freeIds = (S.freeIds || []).filter(function (id) { return S.byId[id]; });
+  var names = S.T.filter(function (t) { return !t.external; });
+  function nm(id) { return S.byId[id].name; }
+  function card(r) {
+    var row = S.sched[r.L][r.h - 1], ln = [];
+    if (r.free.length) ln.push('<div><b>' + (r.free.length > 1 ? 'פנויות' : g(r.free[0], 'פנויה', 'פנוי')) + ':</b> ' + esc(r.free.map(function (id) { return nm(id) + ' (' + cellText(row[S.byId[id].i]) + ')'; }).join(', ')) + '</div>');
+    r.teach.forEach(function (id) {
+      var a = r.cover[id], n = a ? subNote(a) : '';
+      ln.push('<div><b>' + esc(nm(id)) + '</b> ' + esc(cellText(row[S.byId[id].i])) + ' · ' + (a ? 'אפשר להחליף: ' + esc(subLabel(a) + (n ? ' (' + n + ')' : '')) : '<span class="no">אין מחליפה פנויה</span>') + '</div>');
+    });
+    if (r.out.length) ln.push('<div class="no">לא בבית הספר: ' + esc(r.out.map(nm).join(', ')) + '</div>');
+    return '<div class="free-slot"><div class="fs-top">יום ' + DAY_NAME[r.L] + ' · שעה ' + r.h + '<span class="tag' + (r.free.length === ids.length ? ' good' : '') + '">' + r.free.length + ' מתוך ' + ids.length + ' פנויות</span></div>' + ln.join('') + '</div>';
+  }
+  function results() {
+    if (ids.length < 2) return '<div class="empty" style="padding:8px 10px">בוחרים לפחות שתי מורות.</div>';
+    var all = freeSlots(ids), n = ids.length;
+    var by = function (a, b) { return b.free.length - a.free.length || a.out.length - b.out.length || a.open - b.open; };
+    var full = all.filter(function (r) { return r.free.length === n; });
+    var sub = all.filter(function (r) { return r.free.length < n && !r.out.length && !r.open; }).sort(by);
+    var part = all.filter(function (r) { return r.free.length && (r.out.length || r.open); }).sort(by);
+    function sec(title, list, none, max) {
+      return '<div class="group-label">' + title + (list.length ? ' · ' + list.length : '') + '</div>' + (list.length ? list.slice(0, max).map(card).join('') +
+        (list.length > max ? '<details class="fix-done"><summary class="link-btn">עוד ' + (list.length - max) + '</summary>' + list.slice(max).map(card).join('') + '</details>' : '') : '<div class="empty" style="padding:4px 10px">' + none + '</div>');
+    }
+    return sec('כולן פנויות יחד', full, 'אין שעה שבה כולן פנויות בלי החלפה.', 40) +
+      sec('כולן יכולות, עם מחליפה למי שמלמדת', sub, 'אין שעה כזו.', 5) + sec('רק חלק מהן פנויות', part, 'אין שעה כזו.', 5) +
+      '<p class="foot-note">לפי המערכת הקבועה, בלי היעדרויות של יום מסוים. "פנויה" היא מורה שנמצאת בבית הספר ולא בכיתה.</p>';
+  }
+  openSheet('מתי פנויות יחד?', 'מוסיפים את השמות, והשעות המתאימות מופיעות למטה',
+    '<div style="margin:0 6px"><form id="ff" style="display:flex;gap:8px;margin-bottom:10px"><input id="fn" class="field" list="fl" placeholder="שם המורה" autocomplete="off" style="flex:1;min-width:0"><button class="btn primary small" type="submit">הוספה</button></form>' +
+    '<datalist id="fl">' + names.map(function (t) { return '<option value="' + esc(t.label) + '">'; }).join('') + '</datalist><div class="err" id="fe"></div><div class="pills" id="fp"></div><div id="fr"></div></div>', '', function (root) {
+      function show() {
+        $('#fp', root).innerHTML = ids.map(function (id) { return '<span class="pill neutral">' + esc(nameOf(id)) + '<button class="x" type="button" data-fr="' + esc(id) + '" aria-label="הסרה">' + ic('x') + '</button></span>'; }).join('');
+        $('#fr', root).innerHTML = results();
+        $$('[data-fr]', root).forEach(function (b) { b.onclick = function () { ids.splice(ids.indexOf(b.getAttribute('data-fr')), 1); show(); }; });
+      }
+      function add(exact) {
+        var inp = $('#fn', root), q = norm(inp.value), er = $('#fe', root); if (!q) return;
+        var hit = names.filter(function (x) { return x.label === q || (!exact && x.id === q); });
+        if (!hit.length && !exact) hit = names.filter(function (x) { return x.name === q; });
+        if (!hit.length && !exact) hit = names.filter(function (x) { return x.label.indexOf(q) >= 0; });
+        if (exact && (hit.length !== 1 || names.some(function (x) { return x !== hit[0] && x.label.indexOf(q) === 0; }))) return;
+        if (!hit.length) { er.textContent = 'לא מצאתי מורה בשם הזה.'; return; }
+        if (hit.length > 1) { er.textContent = 'יש כמה שמות דומים: ' + hit.map(function (x) { return x.label; }).join(', ') + '. כתבי שם מלא.'; return; }
+        er.textContent = ''; inp.value = '';
+        if (ids.indexOf(hit[0].id) < 0) ids.push(hit[0].id);
+        show();
+      }
+      $('#ff', root).onsubmit = function (e) { e.preventDefault(); add(false); };
+      /* בחירה מהרשימה מוסיפה מיד */
+      $('#fn', root).oninput = function (e) { $('#fe', root).textContent = ''; if (e.inputType === 'insertReplacementText' || !e.inputType) add(true); };
+      show();
+      setTimeout(function () { $('#fn', root).focus(); }, 50);
+    });
+}
 function cellText(v) {
   v = norm(v);
   if (!v) return 'לא בבית הספר';
@@ -1326,7 +1410,7 @@ function renderSched() {
   if (!S.schedPick || !list.some(function (x) { return x[0] === S.schedPick; })) S.schedPick = list.length ? list[0][0] : '';
   var tm = S.schedMode === 'teacher';
   var h = '<div class="seg"><button data-mode="teacher" class="' + (tm ? 'on' : '') + '">לפי מורה</button><button data-mode="class" class="' + (S.schedMode === 'class' ? 'on' : '') + '">לפי כיתה</button><button data-mode="all" class="' + (S.schedMode === 'all' ? 'on' : '') + '">כל המערכת</button></div>';
-  h = '<div class="row-btns" style="justify-content:center;margin:0 0 10px"><button class="btn small" id="where">' + ic('search') + 'איפה נמצאת מורה בשעה מסוימת?</button></div>' + h;
+  h = '<div class="row-btns" style="justify-content:center;flex-wrap:wrap;margin:0 0 10px"><button class="btn small" id="where">' + ic('search') + 'איפה נמצאת מורה בשעה מסוימת?</button><button class="btn small" id="free">' + ic('user') + 'מתי כמה מורות פנויות יחד?</button></div>' + h;
   if (S.schedMode === 'all') { renderFullSched(h); bindWhere(); return; }
   if (S.schedMode !== 'class') h += '<div class="search-row">' + ic('search') + '<input type="search" class="field" id="psearch" placeholder="חיפוש לפי שם…" autocomplete="off" value="' + esc(S.schedQ || '') + '"></div>';
   h += '<select class="select" id="pick" aria-label="בחירה">' + list.map(function (x) { return '<option value="' + esc(x[0]) + '"' + (x[0] === S.schedPick ? ' selected' : '') + '>' + esc(x[1]) + '</option>'; }).join('') + '</select>';

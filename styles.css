@@ -313,3 +313,6 @@ details.wk[open] summary { font-weight: 600; }
 .fix-msg.c { background: var(--teal-soft); }
 .fix-acts { display: flex; gap: 14px; }
 .fix-done summary { cursor: pointer; }
+.free-slot { margin: 0 0 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 14px; font-size: 14.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.free-slot .fs-top { font-weight: 700; font-size: 16px; color: var(--teal-text); }
+.free-slot .no { color: var(--rose-text); }
