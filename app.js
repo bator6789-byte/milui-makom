@@ -149,7 +149,8 @@ function teachingAt(id, date, h) {
 }
 function chargedTo(a, date, h) {
   if (a.kind === 'swap') return teachingAt(a.via, date || S.date, h) ? null : a.via;
-  if (a.kind === 'teacher') return teachingAt(a.sub, date || S.date, h) ? null : a.sub;
+  /* מורה מהצוות שנרשמה כמי שמגיעה מבחוץ (למשל שני ביום החופשי שלה): נספרת לה */
+  if (a.kind === 'teacher' || a.kind === 'outside' && S.byId[a.sub]) return teachingAt(a.sub, date || S.date, h) ? null : a.sub;
   return null;
 }
 
@@ -305,7 +306,7 @@ function candidates(slot) {
     if (oh && (slot.h < oh[0] || slot.h > oh[1])) return; /* לא נמצאת בשעה הזו */
     var mine = S.draft.outFor[n] && S.draft.outFor[n] === slot.absent;
     var c = { id: 'out:' + n, sub: n, label: n + ' · מבחוץ', kind: 'outside', source: (mine ? 'הגיעה במקום ' + (S.byId[slot.absent] ? S.byId[slot.absent].name : slot.absent) : g(n, 'ממלאת מקום מבחוץ', 'ממלא מקום מבחוץ')) + (oh ? ' · שעות ' + oh[0] + '–' + oh[1] : ''), score: mine ? -100 : -55 };
-    if (!hourBusy['out:' + n]) ok.push(c); /* כבר משובצת בשעה הזו: לא מציעים שוב */
+    if (!hourBusy[whoKeys(c)[0]]) ok.push(c); /* כבר משובצת בשעה הזו: לא מציעים שוב */
   });
 
   S.T.forEach(function (t) {
@@ -381,7 +382,7 @@ function candidates(slot) {
 /* הכיתה הקבועה של הסייעת: הראשונה שרשומה לה */
 function aideHome(n) { var a = S.aides.filter(function (x) { return x.name === n; })[0]; return a ? a.cls : ''; }
 function whoKeys(a) {
-  var k = [(a.kind === 'aide' ? 'aide:' : a.kind === 'outside' || a.kind === 'custom' ? 'out:' : '') + a.sub];
+  var k = [(a.kind === 'aide' ? 'aide:' : (a.kind === 'outside' || a.kind === 'custom') && !S.byId[a.sub] ? 'out:' : '') + a.sub];
   if (a.via) k.push((a.kind === 'aideSwap' ? 'aide:' : '') + a.via);
   return k;
 }
@@ -465,7 +466,7 @@ function buildBySub() {
     var t = S.byId[s.absent], ab = t ? t.msgName : s.absent, rb = s.robot ? ' מול רובוטיקה' : '';
     if (a.kind === 'aide') { add('aide:' + a.sub, a.sub + ' (סייעת)', s.h, s.cls + (aideHome(a.sub) === s.cls ? ' בכיתתך' : '') + ' (במקום ' + ab + ')'); return; }
     if (a.kind === 'stay') { add(a.sub, msgOf(a.sub), s.h, s.cls + ' לבד בכיתה (בלי ' + ab + ')' + rb); return; }
-    var out = a.kind === 'outside' || a.kind === 'custom';
+    var out = (a.kind === 'outside' || a.kind === 'custom') && !S.byId[a.sub];
     add((out ? 'out:' : '') + a.sub, !out && S.byId[a.sub] ? msgOf(a.sub) : a.sub, s.h, s.cls + ' (במקום ' + ab + ')' + rb);
     if (a.kind === 'swap') add(a.via, msgOf(a.via), s.h, a.viaCls + ' בכיתתך (' + msgOf(a.sub) + g(a.sub, ' עוברת ל', ' עובר ל') + s.cls + ')');
     if (a.kind === 'pair') add(a.via, msgOf(a.via), s.h, a.viaCls + ' לבד בכיתה (' + msgOf(a.sub) + g(a.sub, ' עוברת ל', ' עובר ל') + s.cls + ')');
